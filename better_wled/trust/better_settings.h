@@ -26,6 +26,7 @@ struct __attribute__((packed)) BetterSettings {
   uint8_t keyCount;
   uint8_t keys[BETTER_MAX_KEYS][BETTER_KEY_SIZE];
   char keyIds[BETTER_MAX_KEYS][17];
+  uint8_t laptop;         // 1: allow laptop mode, see betterLaptopStart
 };
 
 extern const BetterSettings betterBlock;  // in flash
@@ -38,3 +39,9 @@ void betterRead(void* out, const void* value, size_t size);
 void betterDefaults();
 // The name and password of the hotspot, when WLED resets those.
 void betterHotspot();
+
+// Laptop mode, for a board that gets too little power from a computer to start normally. If the app allows
+// it and asks over the serial connection while the controller starts, the controller ignores low voltage, but
+// uses no pin and saves no settings: there is only WiFi, until it starts without a computer.
+void betterLaptopStart();
+extern bool betterLaptop;

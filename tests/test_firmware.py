@@ -64,6 +64,7 @@ static void createEditHandler();
       if (request->hasArg("revert") && isRequestFromLocalClient(request, true)) {
 """,
     "wled.cpp": """#include "wled.h"
+  Serial.begin(115200);
   multiWiFi.push_back(WiFiConfig(CLIENT_SSID,CLIENT_PASS)); // initialise vector with default WiFi
 
   if (aOtaEnabled) ArduinoOTA.begin();
@@ -72,7 +73,17 @@ static void createEditHandler();
     strcpy_P(apPass, WLED_AP_PASS);
   }
 """,
-    "cfg.cpp": """  } else if (fromFS) {
+    "pin_manager.cpp": """#include "wled.h"
+#include "pin_manager.h"
+bool PinManager::allocateMultiplePins(const managed_pin_type * mptArray, byte arrayElementCount, PinOwner tag)
+{
+bool PinManager::allocateMultiplePins(const int8_t * mptArray, byte arrayElementCount, PinOwner tag, boolean output) {
+bool PinManager::allocatePin(byte gpio, bool output, PinOwner tag)
+{
+""",
+    "cfg.cpp": """
+void serializeConfigToFS() {
+  } else if (fromFS) {
     //if busses failed to load, add default (fresh install, FS issue, ...)
   } else if (fromFS) {
     // new install/missing configuration (button 0 has defaults)
@@ -351,7 +362,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.9.0", "49e0c0903bd138b6"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.15.0", "fa43cb3badec8c02"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -556,9 +567,10 @@ class FirmwareTest(Base):
         self.assertEqual(built(clean)[1:13], [
             1, WIFI["ssid"].encode(), WIFI["password"].encode(), b"Desk", b"desk-1", b"12345678",
             bytes((192, 168, 1, 50)), bytes((192, 168, 1, 1)), bytes((255, 255, 255)), bytes((8, 8, 8, 8)), 34, b"one"])
+        self.assertEqual((built(clean)[-1], built({**clean, "laptop": True})[-1]), (0, 1))
         self.assertEqual(built(clean)[13:16], [b"192.0.2.1", 0 + app.sync.home()[1], 1])
         # LEDs and pins are WLED's own settings, also for devices saved by earlier versions of the app.
-        old = {key: value for key, value in clean.items() if key not in (*ADDRESS, "dns", "power", "espnow")}
+        old = {key: value for key, value in clean.items() if key not in (*ADDRESS, "dns", "power", "espnow", "laptop")}
         old.update(outputs=[{"type": "WS2812_RGB", "pins": "16", "count": 60}], milliamps=3000, relay=12)
         self.assertEqual(built(old)[7:12], [b"", b"", b"", b"", 0])
         for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
@@ -977,6 +989,10 @@ class FirmwareTest(Base):
         self.assertIn("#if false && defined(ARDUINO_ARCH_ESP32)", changed["wled_server.cpp"])
         self.assertIn('if (false && request->hasArg("revert")', changed["wled_server.cpp"])
         self.assertIn("if (false && aOtaEnabled) ArduinoOTA", changed["wled.cpp"])
+        # Laptop mode: no pin is claimed and nothing is saved.
+        self.assertEqual(changed["wled.cpp"].count("betterLaptopStart();"), 1)
+        self.assertEqual(changed["pin_manager.cpp"].count("if (betterLaptop) return false;"), 2)
+        self.assertEqual(changed["cfg.cpp"].count("if (betterLaptop)"), 1)
         firmware.change_defaults(folder.parent)
         self.assertEqual(changed, {name: (folder / name).read_text() for name in SOURCES})
         self.assertIn("otaSameSubnet  _INIT(false);  // comment", header.read_text())

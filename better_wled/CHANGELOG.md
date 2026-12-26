@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.15.0
+
+- **Laptop mode**, a checkbox for each device: for a board that keeps restarting on a laptop with "Brownout detector
+  was triggered". While its console is open, it ignores low voltage, keeps all GPIOs off and only uses WiFi. Without
+  the laptop, it starts normally
+- **Only open the console**, under **Install over USB**, shows what a device says without installing anything
+- This is a new Better WLED version for your controllers
+
 ## 1.14.1
 
 - The dropdown's list is the original one again. Only **+ New Device** has a different background

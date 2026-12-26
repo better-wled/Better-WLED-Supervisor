@@ -168,6 +168,19 @@ While firmware is installed, a console shows each step: what is copied, how much
 is back. Over USB, it also shows what the device itself says. Afterwards, find it on the Firmware page
 under **Console**, until the app restarts. It has no passwords, but it does have names and IP addresses.
 
+To see what a device says later, choose **Install over USB** and then **Only open the console**. Nothing is installed.
+
+### Laptop mode
+
+If the console keeps repeating **Brownout detector was triggered**, the board gets too little power. Try a shorter
+cable, another USB port or a hub with its own power supply first.
+
+Otherwise, tick **Laptop mode** in the form before you install. While the console is open, the device then ignores low
+voltage, keeps all GPIOs off, saves no WLED settings and only uses WiFi. It decides this when it starts,
+within a second or two of being asked over the cable; without the console, it starts normally, and low voltage restarts
+it again. If the voltage drops very low, it can still crash. The ESP8266 does not check its voltage, so it does
+not have this.
+
 ### Locked controllers
 
 If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.

@@ -304,6 +304,16 @@ class SyncTest(test_firmware.Base):
         await self.sync.check()
         self.assertNotEqual(self.sync.store.index("one")["revision"], revision)
 
+    async def test_laptop_mode_does_not_empty_what_is_saved(self):
+        revision = self.put({"cfg.json": sync.shared_settings(LEDS)})
+        self.ours(started="laptop")
+        self.wled.revision = revision
+        self.wled.config = {**self.wled.config, "hw": {"led": {"ins": []}}}
+        requests = len(self.wled.requests)
+        await self.sync.check()
+        self.assertEqual(self.sync.store.index("one")["revision"], revision)
+        self.assertFalse([r[0] for r in self.wled.requests[requests:] if r[0].startswith("POST")])
+
     async def test_update_saves_first_and_restore_replaces(self):
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
         self.trust_known(self.firmware)

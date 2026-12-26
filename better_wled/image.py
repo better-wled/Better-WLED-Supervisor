@@ -10,9 +10,9 @@ import ipaddress
 import struct
 import zlib
 
-MARK = b"BetterWLED-SETTINGS-1".ljust(32, b"\0")
-# mark, filled, ssid, password, name, hostname, hotspot password, 4 addresses, power, id, home, port, keys, key ids
-LAYOUT = struct.Struct("<32sB33s65s33s33s65s4s4s4s4sb33s65sHB182s34s")
+MARK = b"BetterWLED-SETTINGS-2".ljust(32, b"\0")
+# mark, filled, ssid, password, name, hostname, hotspot password, 4 addresses, power, id, home, port, keys, key ids, laptop
+LAYOUT = struct.Struct("<32sB33s65s33s33s65s4s4s4s4sb33s65sHB182s34sB")
 ESP8266_CRC = 4096 + 16  # where the ESP8266's bootloader finds the size and checksum of the firmware
 
 
@@ -37,6 +37,7 @@ def block(
     return LAYOUT.pack(
         MARK, 1, *encoded[:5], *addresses, device.get("power") or 0, *encoded[5:], port or 0, len(keys),
         b"".join(der for der, _ in keys), b"".join(name.encode() + b"\0" for _, name in keys),
+        bool(device.get("laptop")),
     )
 
 

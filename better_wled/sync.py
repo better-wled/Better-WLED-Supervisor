@@ -272,6 +272,8 @@ class Sync:
             answer = await self.firmware.ask_trust(host)
             mac = self.firmware.data["devices"][device_id]["mac"]
             self.status[mac] = {"config": (answer or {}).get("config", ""), "home": (answer or {}).get("home", "")}
+            if answer and answer.get("config") == "laptop":
+                return True  # it runs without its pins, so what is saved here stays
             index = self.store.index(device_id)
             if answer and index and not answer.get("revision") and (
                 answer.get("config") == "none" or index["mac"] != mac

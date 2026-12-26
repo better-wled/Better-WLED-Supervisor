@@ -61,7 +61,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.9.0"
+BETTER_VERSION = "1.15.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 6 * 3600
 FREE_SPACE = 5 * 1024**3
@@ -230,6 +230,7 @@ def clean_device(data: dict, old: dict) -> dict:
         "defines": "\n".join(defines),
         "power": clean_power(data.get("power")),
         "espnow": data.get("espnow") is True,
+        "laptop": data.get("laptop") is True,
         "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
         "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
     }
@@ -268,6 +269,19 @@ DEFAULTS = (
     ("wled00/wled.cpp", r"(\n    strcpy_P\(apPass, WLED_AP_PASS\);\n)(?:    betterHotspot\(\);\n)?", r"\1    betterHotspot();\n"),
     ("wled00/wled.cpp", r'#include "wled.h"\n(?:#include "better_\w+.h"\n)*',
      '#include "wled.h"\n#include "better_trust.h"\n#include "better_settings.h"\n'),
+    # Laptop mode: decided before WLED does anything, then no pin can be claimed and nothing is saved, or
+    # the settings would lose those pins.
+    ("wled00/wled.cpp", r"(\n  Serial\.begin\(115200\);\n)(?:  betterLaptopStart\(\);\n)?", r"\1  betterLaptopStart();\n"),
+    ("wled00/pin_manager.cpp", r'#include "pin_manager.h"\n(?:#include "better_settings.h"\n)?',
+     '#include "pin_manager.h"\n#include "better_settings.h"\n'),
+    ("wled00/pin_manager.cpp",
+     r"(\nbool PinManager::allocateMultiplePins\(const managed_pin_type ?\* ?mptArray, byte arrayElementCount, PinOwner tag\)\s*\{\n)(?:  if \(betterLaptop\).*\n)?",
+     r"\1  if (betterLaptop) return false;\n"),
+    ("wled00/pin_manager.cpp",
+     r"(\nbool PinManager::allocatePin\(byte gpio, bool output, PinOwner tag\)\s*\{\n)(?:  if \(betterLaptop\).*\n)?",
+     r"\1  if (betterLaptop) return false;\n"),
+    ("wled00/cfg.cpp", r"(\nvoid serializeConfigToFS\(\)\s*\{\n)(?:  extern bool betterLaptop;.*\n)?",
+     r"\1  extern bool betterLaptop; if (betterLaptop) { configNeedsWrite = false; return; }\n"),
     # Without a configuration, WLED would start with an LED output on the board's default pin.
     ("wled00/cfg.cpp", r"\} else if \((?:false && )?fromFS\) \{(\n    //if busses failed to load)",
      r"} else if (false && fromFS) {\1"),

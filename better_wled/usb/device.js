@@ -98,8 +98,8 @@ export class Device {
   }
 
   /* After installing: wait until WLED says over the cable that it is on the network. Its address, or "" if
-     waiting() ended it. Chips with USB of their own disappear for a moment when they restart. */
-  async address(waiting) {
+     waiting() ended it. With onaddress, it tells the address and keeps listening. Chips with USB of their own disappear for a moment when they restart. */
+  async address(waiting, { laptop = false, onaddress } = {}) {
     const { usbVendorId } = this.port.getInfo?.() || {};
     while (waiting()) {
       const again = usbVendorId === ESPRESSIF && navigator.serial?.getPorts
@@ -107,7 +107,7 @@ export class Device {
       for (const port of [this.port, ...again]) {
         try { await port.open({ baudRate: 115200 }); } catch { continue; }
         try {
-          const ip = await this.ask(port, waiting);
+          const ip = await this.ask(port, waiting, laptop, onaddress);
           if (ip) return ip;
         } catch { /* it was unplugged or restarted */ } finally { await port.close().catch(() => {}); }
       }
@@ -116,10 +116,16 @@ export class Device {
     return "";
   }
 
-  async ask(port, waiting) {
-    await port.setSignals({ dataTerminalReady: false, requestToSend: false }).catch(() => {}); // let it run
+  async ask(port, waiting, laptop, onaddress) {
+    const signals = (requestToSend) => port.setSignals({ dataTerminalReady: false, requestToSend }).catch(() => {});
+    if (laptop && !this.restarted) { // laptop mode is chosen when it starts, so start it once while asking
+      this.restarted = true;
+      await signals(true);
+      await new Promise((done) => setTimeout(done, 100));
+    }
+    await signals(false); // let it run
     const reader = port.readable.getReader(), writer = port.writable.getWriter();
-    let ip = "", ended = false, received = [], line = [], state;
+    let ip = "", ended = false, received = [], line = [], state, told;
     const print = (bytes) => {
       for (const byte of bytes) {
         if (byte !== 10 && line.length < 300) { line.push(byte); continue; }
@@ -138,7 +144,8 @@ export class Device {
         const now = found.findLast((answer) => answer.state)?.state;
         if (now && now !== state) this.say({ 2: "Device: no WiFi is set", 3: "Device: connecting to the WiFi", 4: "Device: connected to the WiFi" }[now] || `Device: state ${now}`);
         state = now || state;
-        ip = found.find((answer) => answer.ip)?.ip || ip;
+        const address = found.find((answer) => answer.ip)?.ip;
+        if (address && onaddress) { if (address !== told) onaddress(told = address); } else ip = address || ip;
         if (ip) return;
       }
     })().finally(() => { ended = true; });
@@ -146,7 +153,8 @@ export class Device {
     try {
       while (!ip && !ended && waiting()) {
         await writer.write(ASK);
-        for (let i = 0; i < 10 && !ip && !ended && waiting(); i++) await new Promise((done) => setTimeout(done, 200));
+        // In laptop mode more often: whenever it starts, it only listens for a moment.
+        for (let i = 0; i < (laptop ? 2 : 10) && !ip && !ended && waiting(); i++) await new Promise((done) => setTimeout(done, 200));
       }
     } finally {
       await reader.cancel().catch(() => {});

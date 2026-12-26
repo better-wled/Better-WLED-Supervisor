@@ -25,7 +25,7 @@ def compile_device(tmp: pathlib.Path) -> pathlib.Path:
         shutil.copy(code / header, tmp)
     subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", tmp / "ecc.o"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}",
-                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", stubs / "main.cpp", tmp / "ecc.o",
+                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", stubs / "main.cpp", tmp / "ecc.o",
                     "-o", tmp / "device"], check=True)
     return tmp / "device"
 
@@ -42,6 +42,52 @@ def with_settings(program: pathlib.Path, keys, port=1) -> pathlib.Path:
     target.write_bytes(content.replace(content[(at := content.index(image.MARK)):at + len(settings)], settings))
     target.chmod(0o755)
     return target
+
+
+LAPTOP = """
+#include "better_settings.h"
+extern const BetterSettings betterBlock = {"x"};
+static uint8_t allowed_;
+void betterRead(void* out, const void*, size_t) { *(uint8_t*)out = allowed_; }
+int main(int, char** argv) {
+  allowed_ = atoi(argv[1]);
+  Serial.input = argv[2];
+  beforeStart();
+  const uint32_t early = detector;
+  betterLaptopStart();
+  printf("%x %x %d", early, detector, betterLaptop);
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")
+class LaptopTest(unittest.TestCase):
+    def test_low_voltage_is_only_ignored_with_a_laptop(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = pathlib.Path(folder)
+            (tmp / "soc").mkdir()
+            (tmp / "soc/soc.h").write_text("")
+            (tmp / "soc/rtc_cntl_reg.h").write_text(
+                "static uint32_t detector = 0x4007ffff;\n#define RTC_CNTL_BROWN_OUT_REG detector\n"
+                "#define READ_PERI_REG(r) (r)\n#define WRITE_PERI_REG(r, v) ((r) = (v))\n"
+                "struct { std::string input; int available() { return input.size(); }\n"
+                "  int read() { int c = (uint8_t)input[0]; input.erase(0, 1); return c; }\n"
+                "  void println(const char*) {} } Serial;\n")
+            code = (ROOT / "better_wled/trust/better_laptop.cpp").read_text()
+            # Called by hand here, after the values are set.
+            (tmp / "main.cpp").write_text(code.replace("__attribute__((constructor)) ", "") + LAPTOP)
+            subprocess.run(["g++", "-std=c++17", "-Wall", "-DARDUINO_ARCH_ESP32", f"-I{tmp}", f"-I{ROOT / 'tests/stubs'}",
+                            f"-I{ROOT / 'better_wled/trust'}", tmp / "main.cpp", "-o", tmp / "laptop"], check=True)
+            for allowed, said, expected in (
+                ("0", "IMPROV", "4007ffff 4007ffff 0"),  # not chosen: nothing changes
+                ("255", "IMPROV", "4007ffff 4007ffff 0"),
+                ("1", "", "0 4007ffff 0"),  # no laptop: the protection is back as it was
+                ("1", "IMPRO", "0 4007ffff 0"),
+                ("1", "xIMIMPROV", "0 0 1"),
+            ):
+                with self.subTest(allowed=allowed, said=said):
+                    self.assertEqual(subprocess.run([tmp / "laptop", allowed, said], check=True, capture_output=True,
+                                                    text=True).stdout, expected)
 
 
 @unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")

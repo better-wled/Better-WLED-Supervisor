@@ -100,7 +100,7 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
         self.wled.keys, self.wled.device = [trust.load_private(self.firmware.data["keys"][0]).public_key()], "one"
         self.firmware.data["devices"]["one"] = {
             "name": name, "mac": mac, "board": "esp32dev", "hostname": "", "ip": "", "ap_password": "",
-            "wifi": {"ssid": "", "password": ""}, "usermods": "", "defines": "", "espnow": False,
+            "wifi": {"ssid": "", "password": ""}, "usermods": "", "defines": "", "espnow": False, "laptop": False,
         }
 
     async def starts(self, address=None):

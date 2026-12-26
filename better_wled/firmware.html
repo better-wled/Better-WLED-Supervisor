@@ -116,6 +116,8 @@
 		<label>Device Name: <input type="text" name="name" maxlength="32" required></label><br>
 		<label>Board: <select name="board" required></select></label><br>
 		<i id="board-hint"></i>
+		<div id="laptop"><label>Laptop mode: <input type="checkbox" name="laptop"></label><br>
+		<i>For a board that keeps restarting on a laptop with “Brownout detector was triggered”. While its console is open here, it ignores low voltage, all GPIOs stay off and only WiFi works. Without the laptop, it starts normally.</i></div>
 	</div>
 	<div class="sec">
 		<h3>WiFi</h3>
@@ -198,7 +200,7 @@
 	<progress id="usb-progress" max="1" hidden></progress>
 	<p id="usb-help"></p>
 	<div id="usb-console"></div>
-	<button type="button" id="usb-connect">Connect</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
+	<button type="button" id="usb-connect">Connect</button><button type="button" id="usb-read">Only open the console</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
 </dialog>
 <div id="toast" role="status"></div>
 
@@ -449,6 +451,8 @@ function openEdit(device, fields = device || {}, now = {}) {
   edit.board.replaceChildren(new Option("Choose a board", ""), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
   for (const key of ["name", "board", "hostname", "usermods", "defines"]) edit[key].value = fields[key] ?? "";
   if (edit.board.selectedIndex < 0) edit.board.value = "";
+  edit.board.onchange();
+  edit.laptop.checked = Boolean(fields.laptop);
   $("board-hint").textContent = now.board ?? "If you are not sure about an ordinary ESP32 board, choose ESP32.";
   edit.fixed.value = fields.ip ? "1" : "";
   edit.fixed.onchange();
@@ -474,6 +478,7 @@ function openEdit(device, fields = device || {}, now = {}) {
   show("edit");
   edit.name.focus();
 }
+edit.board.onchange = () => { $("laptop").hidden = state.boards.find((b) => b.id === edit.board.value)?.chip === "ESP8266"; };
 edit.fixed.onchange = () => {
   $("addresses").hidden = !edit.fixed.value;
   for (const input of $("addresses").querySelectorAll("input")) input.disabled = !edit.fixed.value;
@@ -559,6 +564,7 @@ async function submit(pin) {
   const alert = edit.querySelector("[role=alert]"), now = flow, buttons = [$("submit"), $("save")];
   const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "ap_password", "power"].map((key) => [key, edit[key].value]));
   body.espnow = edit.espnow.checked;
+  body.laptop = edit.laptop.checked && !$("laptop").hidden;
   body.clear_ap_password = edit.clear_ap_password.checked;
   body.wifi = { ssid: edit.ssid.value, password: edit.password.value };
   body.mac = now.usb?.mac || now.convert?.mac || editing?.mac || "";
@@ -771,22 +777,22 @@ function loadUsb() {
 
 let installing; // the device the dialog is about, and what is connected
 function openUsb(device, connected) {
-  installing = { id: device.id, name: device.name, board: device.board, usb: connected, console: new Console() };
+  installing = { id: device.id, name: device.name, board: device.board, laptop: device.laptop, usb: connected, console: new Console() };
   $("usb-console").replaceChildren(installing.console.element);
   $("usb-title").textContent = `Install ${device.name}`;
   $("usb-file").hidden = true;
   $("usb-progress").hidden = true;
   $("usb-help").textContent = "";
-  $("usb-connect").hidden = Boolean(connected);
+  $("usb-connect").hidden = $("usb-read").hidden = Boolean(connected);
   $("usb-connect").textContent = "Connect";
   $("usb").showModal();
   if (connected) return install(installing);
-  $("usb-step").textContent = "Plug the device into this computer. Everything on it is erased.";
+  $("usb-step").textContent = "Plug the device into this computer. Connect installs it and erases everything on it. The console only shows what it says.";
   const job = installing;
   loadUsb().then((module) => {
     const reason = module.unavailable();
     if (!reason || job !== installing) return;
-    $("usb-connect").hidden = true;
+    $("usb-connect").hidden = $("usb-read").hidden = true;
     $("usb-step").textContent = "Preparing the firmware…";
     prepare(job).then(() => {
       if (job !== installing) return;
@@ -830,6 +836,7 @@ $("usb-connect").onclick = async () => {
   try {
     const usb = await (await loadUsb()).Device.choose();
     if (!usb) return;
+    $("usb-read").hidden = true;
     steps(job)("Connecting…");
     usb.listen((text) => job.console.step(text));
     await usb.connect();
@@ -846,6 +853,24 @@ $("usb-connect").onclick = async () => {
   finally { $("usb-connect").disabled = false; }
 };
 
+/* What the device says, until the window is closed. */
+function read(job) {
+  const step = steps(job);
+  return job.usb.address(() => job === installing, { laptop: job.laptop, onaddress: (ip) => step(`Online at ${ip}. The console stays open until you close this window.`) });
+}
+$("usb-read").onclick = async () => {
+  const job = installing;
+  try {
+    const usb = await (await loadUsb()).Device.choose();
+    if (!usb || job !== installing) return;
+    job.usb = usb;
+    usb.listen((text) => job.console.step(text));
+    $("usb-connect").hidden = $("usb-read").hidden = true;
+    steps(job)(job.laptop ? "Listening. The device is restarted in laptop mode." : "Listening to the device.");
+    await read(job);
+  } catch (error) { steps(job)(error.message); }
+};
+
 /* Wait until the new device is on the network, and add it. It says so over the cable; or this app hears from it. */
 async function online(job, before) {
   const step = steps(job);
@@ -853,7 +878,7 @@ async function online(job, before) {
   let over = false;
   const waiting = () => !over && job === installing && seconds() < 240;
   step("Installed. Waiting for it to connect to your WiFi. Keep it plugged in.");
-  const cable = job.usb.address(waiting).catch(() => "");
+  const cable = job.usb.address(waiting, { laptop: job.laptop }).catch(() => "");
   let ip = "", asked = false, late = false;
   cable.then((found) => { ip = found; });
   try {
@@ -901,6 +926,7 @@ async function install(job) {
     $("usb-close").disabled = false;
     await usb.close();
     await online(job, before);
+    if (job.laptop && job === installing) await usb.address(() => job === installing, { laptop: true, onaddress() {} });
   } catch (error) {
     bar.hidden = true;
     step(job.writing ? `Installing stopped: ${error.message} Unplug the device, plug it in again and retry.` : error.message);
