@@ -5,16 +5,29 @@ the dropdown; the rest is WLED as you know it.
 
 ## Install
 
-This repository is private, so install it as a local app:
+You add this repository to the app store once. Home Assistant then installs the app and offers
+updates like any other app.
 
-1. Install the **Samba share** or **Advanced SSH & Web Terminal** app in Home Assistant.
-2. Copy the `better_wled` folder into the `addons` folder.
-3. In Settings > Apps, open the app store, choose **Check for updates** from the menu, and install
-   **Better WLED** from the local apps.
-4. Start it and turn on **Show in sidebar**.
+1. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub:
+   - **Expiration:** No expiration
+   - **Repository access:** only `Better-WLED-App`
+   - **Permissions:** Contents, Read-only
+2. In Home Assistant, go to **Settings > Apps**, open the app store, and choose **Repositories** from
+   the menu. Add this address with your token in it:
 
-Controllers in Home Assistant's WLED integration appear by themselves. Add others under the app's
-Configuration tab. To update the app, copy the folder again and choose **Update** or **Rebuild**.
+   ```text
+   https://x-access-token:YOUR_TOKEN@github.com/georgelev06/Better-WLED-App
+   ```
+
+3. Open **Better WLED** in the store, install and start it, and turn on **Show in sidebar**.
+
+Home Assistant builds the app on your device, so the first install can take a few minutes.
+
+**Keep the same token.** Home Assistant recognizes a repository by its full address. With a different
+token it counts as a new repository, and the app has to be installed again. Administrators can see
+the token in the list of repositories, which is why it should only be able to read this one.
+
+If the repository is ever public, use `https://github.com/georgelev06/Better-WLED-App` with no token.
 
 ## How it works
 

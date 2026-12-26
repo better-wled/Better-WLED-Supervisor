@@ -41,6 +41,8 @@ jobs:
           UI_VERSION="${TAG#v}" python tests/test_app.py
           # Raise the last number of the app's version, so Home Assistant offers the update.
           perl -i -pe 's/^(version: "\d+\.\d+\.)(\d+)/$1.($2+1)/e' better_wled/config.yaml
+          version="$(sed -n 's/^version: "\(.*\)"/\1/p' better_wled/config.yaml)"
+          sed -i "1a\\\n## $version\n\n- Add the interface of WLED $TAG" better_wled/CHANGELOG.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add better_wled
