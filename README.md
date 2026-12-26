@@ -109,7 +109,7 @@ The last command needs Node.js 20 or later.
 Better WLED is licensed under the [EUPL 1.2 or later](LICENSE), the same licence as WLED. The pages in
 `better_wled/ui` are part of [WLED](https://github.com/wled/WLED), copyright Christian Schwinne and
 WLED contributors ([licence](better_wled/ui/LICENSE)). The chip in `better_wled/icon.png` comes from
-WLED's logo; the banner was added. `better_wled/usb` is
+WLED's logo; the arms and the banner were added. `better_wled/usb` is
 [ESP Web Tools](https://github.com/esphome/esp-web-tools) 10.5.2, under the
 [Apache License 2.0](better_wled/usb/LICENSE). `better_wled/trust/micro-ecc` is
 [micro-ecc](https://github.com/kmackay/micro-ecc) 1.1, under the

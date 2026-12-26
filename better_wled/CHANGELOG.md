@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.3
+
+- The chip on the icon has proper arms and hands
+
 ## 1.7.2
 
 - New icon: the chip from WLED's logo with the yellow "Better" banner. Controllers do not need an update for this
