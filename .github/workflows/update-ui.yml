@@ -2,7 +2,7 @@ name: Add new WLED pages
 
 on:
   schedule:
-    - cron: '30 3 * * *' # daily, before Better-WLED builds the firmware
+    - cron: '30 3 * * *' # daily
   workflow_dispatch:
 
 permissions:

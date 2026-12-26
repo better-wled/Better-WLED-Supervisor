@@ -5,29 +5,24 @@ the dropdown; the rest is WLED as you know it.
 
 ## Install
 
-You add this repository to the app store once. Home Assistant then installs the app and offers
-updates like any other app.
+[![Add this repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fgeorgelev06%2FBetter-WLED-App)
 
-1. Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) on GitHub:
-   - **Expiration:** No expiration
-   - **Repository access:** only `Better-WLED-App`
-   - **Permissions:** Contents, Read-only
-2. In Home Assistant, go to **Settings > Apps**, open the app store, and choose **Repositories** from
-   the menu. Add this address with your token in it:
+Or add it yourself:
+
+1. In Home Assistant, go to **Settings > Apps**, open the app store, and choose **Repositories** from
+   the menu. Add this address:
 
    ```text
-   https://x-access-token:YOUR_TOKEN@github.com/georgelev06/Better-WLED-App
+   https://github.com/georgelev06/Better-WLED-App
    ```
 
-3. Open **Better WLED** in the store, install and start it, and turn on **Show in sidebar**.
+2. Open **Better WLED** in the store, install and start it, and turn on **Show in sidebar**.
 
-Home Assistant builds the app on your device, so the first install can take a few minutes.
+Home Assistant builds the app on your device, so the first install can take a few minutes. It needs a
+64-bit system (aarch64 or amd64).
 
-**Keep the same token.** Home Assistant recognizes a repository by its full address. With a different
-token it counts as a new repository, and the app has to be installed again. Administrators can see
-the token in the list of repositories, which is why it should only be able to read this one.
-
-If the repository is ever public, use `https://github.com/georgelev06/Better-WLED-App` with no token.
+Controllers in Home Assistant's WLED integration appear by themselves. Add others under the app's
+Configuration tab.
 
 ## How it works
 
@@ -62,3 +57,5 @@ The last command needs Node.js 20 or later.
 
 The pages in `better_wled/ui` are part of [WLED](https://github.com/wled/WLED), licensed under the
 [EUPL 1.2](better_wled/ui/LICENSE).
+
+This is an independent project, not made or supported by the WLED team.
