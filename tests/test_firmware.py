@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 import unittest.mock
+import zipfile
+import io
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -84,9 +86,10 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         github = web.Application()
         github.router.add_get("/repos/wled/WLED/releases/latest", self.release)
         github.router.add_get("/wled/WLED/{tag}/platformio.ini", self.ini)
+        github.router.add_get("/wled/WLED/releases/download/{tag}/{file}", self.official)
         self.github = TestServer(github)
         await self.github.start_server()
-        firmware.API = firmware.RAW = str(self.github.make_url("")).rstrip("/")
+        firmware.API = firmware.RAW = firmware.DOWNLOADS = str(self.github.make_url("")).rstrip("/")
         self.client = TestClient(TestServer(better_wled.create_app()))
         await self.client.start_server()
         await self.post("check")
@@ -101,6 +104,77 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
 
     async def ini(self, request):
         return web.Response(text=INI if request.match_info["tag"] == self.latest else "")
+
+    async def official(self, request):
+        if request.match_info["file"] != "WLED_16.0.0_ESP32.bin":
+            raise web.HTTPNotFound
+        return web.Response(body=b"\xe9" + bytes(12) + b"OFFICIAL 16.0.0")
+
+    async def offer(self):
+        [listed] = await (await self.client.get("/devices")).json()
+        return await (await self.client.get(f"/firmware/offer/{listed['id']}")).json()
+
+    async def test_offer_backup_install_and_restore(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        offer = await self.offer()
+        self.assertEqual(
+            {k: offer[k] for k in ("kind", "version", "latest", "ssid", "wifi_needed", "board")},
+            {"kind": "install", "version": "16.0.0", "latest": "16.1.0", "ssid": "Home",
+             "wifi_needed": True, "board": "esp32dev"},
+        )
+        mac = offer["mac"]
+        self.assertIn("Wi-Fi", await self.post(f"upgrade/{mac}", status=400))
+        one = await self.post(f"upgrade/{mac}", {"wifi": WIFI})
+        job = await self.finished(one)
+        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
+        self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
+        self.assertEqual(await self.offer(), {})
+        self.latest = "v16.2.0"
+        await self.post("check")
+        self.assertEqual((await self.offer())["kind"], "update")
+
+        [backup] = (await self.state())["backups"]
+        self.assertEqual((backup["version"], backup["firmware"]), ("16.0.0", True))
+        data = await (await self.client.get(f"/firmware/backups/{backup['id']}.zip")).read()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertEqual(set(archive.namelist()), {
+                "backup.json", "files/cfg.json", "files/presets.json", "firmware.bin"})
+        saved = dict(self.wled.files)
+        self.wled.files = {"cfg.json": b"{}", "presets.json": b"{}"}
+        self.wled.info["uptime"] = 500
+        await self.post(f"restore/{backup['id']}")
+        job = await self.finished(one)
+        self.assertEqual((job["state"], job["step"]), ("done", "Restored. Running WLED 16.0.0"))
+        self.assertEqual(self.wled.files, saved)
+        await self.post(f"forget/{backup['id']}")
+        self.assertEqual((await self.state())["backups"], [])
+        self.assertTrue(await self.post(f"restore/{backup['id']}", status=400))
+
+    async def test_offer_can_be_dismissed(self):
+        mac = (await self.offer())["mac"]
+        await self.post(f"dismiss/{mac}")
+        self.assertEqual(await self.offer(), {})
+        self.latest = "v16.2.0"
+        await self.post("check")
+        self.assertEqual((await self.offer())["kind"], "install")
+        await self.post(f"dismiss/{mac}", {"never": True})
+        self.latest = "v16.3.0"
+        await self.post("check")
+        self.assertEqual(await self.offer(), {})
+
+    async def test_no_update_without_a_backup(self):
+        one = await self.add_existing()
+        del self.wled.files["cfg.json"]
+        await self.post(f"update/{one}")
+        self.assertIn("settings", (await self.finished(one))["step"])
+        self.assertFalse(any(r[0] == "POST /update" for r in self.wled.requests))
+
+    async def test_backup_of_unofficial_firmware_says_so(self):
+        self.wled.info["repo"] = "someone/WLED"
+        mac = (await self.offer())["mac"]
+        await self.post(f"backup/{mac}")
+        self.assertIn("not an official", (await self.finished(mac))["step"])
+        self.assertFalse((await self.state())["backups"][0]["firmware"])
 
     async def test_new_release_is_offered(self):
         await self.post("wifi", WIFI)
@@ -228,7 +302,7 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
         await self.post(f"update/{one}")
         job = await self.finished(one)
-        self.assertEqual((job["state"], job["step"]), ("done", "Running WLED 16.1.0"))
+        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
         _, headers, body = next(r for r in self.wled.requests if r[0] == "POST /update")
         self.assertIn("Content-Length", headers)
         self.assertIn((firmware.DATA / f"cache/images/{one}/firmware.bin").read_bytes(), body)

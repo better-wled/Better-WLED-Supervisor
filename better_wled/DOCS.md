@@ -3,11 +3,15 @@
 Start the app and turn on **Show in sidebar**. Controllers in Home Assistant's WLED integration appear
 by themselves.
 
+Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
+
 ## Set up a new device
 
-1. Open **Firmware**, enter your Wi-Fi details and save them.
-2. Choose **Add a device**, give it a name, choose its board, add its LEDs and save.
-3. Choose **Build firmware**. The first build downloads the compilers and takes longest.
+1. Choose **+ New Device** in the list of controllers. Give it a name, choose its board, add its LEDs
+   and save.
+2. Enter your Wi-Fi details under **Wi-Fi**, if you have not done so before.
+3. Choose **Build firmware**. The first build downloads the compilers and takes longest, on a small
+   machine possibly well over an hour.
 4. Plug the device into your computer and choose **Install over USB**. This needs Chrome or Edge, and
    Home Assistant opened with https. If that is not possible, download the file and install it with
    [web.esphome.io](https://web.esphome.io).
@@ -15,11 +19,21 @@ by themselves.
 
 ## Update a controller
 
-Under **Firmware**, choose **Add a device** and pick the controller. When a new WLED version is out,
-**Update** builds it and sends it over the network. The controller keeps its settings and presets, so
-changes to Wi-Fi, LEDs or pins under **Firmware** only apply to new or erased devices.
+Open a controller that runs the regular WLED or an older version, and the app offers to install the
+latest one. **Back up and install** saves a backup, builds the firmware and sends it over the network.
+The controller keeps its settings and presets, so changes to Wi-Fi, LEDs or pins in this app only
+apply to new or erased devices.
 
 If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.
+
+## Backups
+
+Backups are listed below your devices: choose **+ New Device**, then **Back**. The last five of each
+controller are kept, and **Restore** puts one back.
+
+A controller cannot send its firmware, so the app downloads the same official version for the backup,
+or uses its own build. Other firmware cannot be included; then only settings and presets are saved.
+Passwords are not in a backup, because the controller does not hand them over.
 
 ## Extra controllers
 

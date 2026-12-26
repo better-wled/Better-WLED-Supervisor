@@ -46,6 +46,14 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status, status)
         return await response.text()
 
+    async def test_controller_list_is_part_of_wled(self):
+        listed = (await (await self.client.get("/devices")).json())[0]["id"]
+        page = await (await self.client.get(f"/d/{listed}/")).text()
+        self.assertIn("better.js?", page)
+        self.assertNotIn("better.js", await (await self.client.get(f"/d/{listed}/settings")).text())
+        self.assertEqual((await self.client.get("/better.js")).status, 200)
+        self.assertNotIn("<iframe", await (await self.client.get("/")).text())
+
     async def test_lists_valid_devices(self):
         devices = json.loads(await self.text("/devices"))
         self.assertEqual([device["name"] for device in devices], ["Desk", "Off", "Old"])

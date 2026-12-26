@@ -1,7 +1,7 @@
 # Better WLED
 
 A Home Assistant app that shows one WLED interface for all your controllers, and builds and updates
-their firmware. Pick a controller from the dropdown; the rest is WLED as you know it.
+their firmware. Pick a controller from the list in WLED's own toolbar; the rest is WLED as you know it.
 
 ## Install
 
@@ -26,7 +26,7 @@ Configuration tab.
 
 ## Firmware
 
-The **Firmware** button builds WLED on your own Home Assistant machine:
+**+ New Device**, at the end of the list of controllers, builds WLED on your own Home Assistant machine:
 
 - **New device:** enter your Wi-Fi once, add a device, choose its board and LEDs, and build. Then plug
   it into your computer and choose **Install over USB**. It connects to your Wi-Fi by itself.

@@ -6,63 +6,35 @@
 <title>WLED</title>
 <style>
   :root { color-scheme: dark; }
-  body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: #111; color: #eee; font: 16px/1.4 Verdana, sans-serif; }
-  header { padding: 8px; background: #222; display: flex; justify-content: center; align-items: center; gap: 8px; }
-  select { width: 100%; max-width: 420px; min-height: 44px; padding: 0 12px; font: inherit; color: #fff; background: #333; border: 1px solid #555; border-radius: 22px; }
-  select:focus-visible { outline: 2px solid #48f; outline-offset: 2px; }
-  a { display: flex; align-items: center; min-height: 44px; padding: 0 16px; color: #fff; background: #333; border: 1px solid #555; border-radius: 22px; text-decoration: none; }
+  body { margin: 0; background: #111; color: #eee; font: 16px/1.4 Verdana, sans-serif; text-align: center; }
+  p { max-width: 28em; margin: 15vh auto 24px; padding: 0 24px; }
+  a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 24px; color: #fff; background: #333; border: 1px solid #555; border-radius: 22px; text-decoration: none; }
   a:focus-visible { outline: 2px solid #48f; outline-offset: 2px; }
-  iframe { flex: 1; width: 100%; border: 0; }
-  p { max-width: 28em; margin: 15vh auto 0; padding: 0 24px; text-align: center; }
   [hidden] { display: none; }
 </style>
 </head>
 <body>
-<header><select id="device" aria-label="Controller" hidden></select><a href="firmware/">Firmware</a></header>
 <p id="message" role="status">Looking for controllers…</p>
-<iframe id="wled" title="WLED" hidden></iframe>
+<a id="new" href="firmware/#new" hidden>+ New Device</a>
 <script>
-const select = document.getElementById("device");
-const frame = document.getElementById("wled");
-const message = document.getElementById("message");
-const KEY = "better-wled/selected";
-const here = location.pathname.replace(/\/$/, "");
-let known = "";
-
-function open() {
-  localStorage.setItem(KEY, select.value);
-  // replace(): switching controllers should not fill up the Back button.
-  frame.contentWindow.location.replace(`${here}/d/${encodeURIComponent(select.value)}/`);
-}
-
-async function load() {
+/* Opens the controller used last. Its page is WLED's interface with the list of controllers in it. */
+(async () => {
+  const message = document.getElementById("message");
   let devices;
   try {
-    const response = await fetch(`${here}/devices`);
-    if (!response.ok) throw new Error(response.status);
+    const response = await fetch("devices");
+    if (!response.ok) throw new Error();
     devices = await response.json();
-  } catch {
-    if (!known) message.textContent = "Could not load the list of controllers. Reload to try again.";
+  } catch { message.textContent = "Could not load the list of controllers. Reload to try again."; return; }
+  if (!devices.length) {
+    message.textContent = "No controllers found. Add them to Home Assistant's WLED integration, list them in this app's configuration, or set up a new device.";
+    document.getElementById("new").hidden = false;
     return;
   }
-  if (JSON.stringify(devices) === known) return;
-  known = JSON.stringify(devices);
-  const previous = select.value;
-  const wanted = previous || localStorage.getItem(KEY);
-  select.replaceChildren(...devices.map(({id, name}) => new Option(name, id)));
-  const any = devices.length > 0;
-  select.hidden = frame.hidden = !any;
-  message.hidden = any;
-  message.textContent = "No controllers found. Add them to Home Assistant's WLED integration, list them in this app's configuration, or set up a new device under Firmware.";
-  if (!any) return;
-  if (devices.some(({id}) => id === wanted)) select.value = wanted;
-  if (select.value !== previous) open();
-}
-
-select.addEventListener("change", open);
-// Pick up controllers added or renamed meanwhile when returning to the page.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
-load();
+  const last = localStorage.getItem("better-wled/selected");
+  const { id } = devices.find((device) => device.id === last) ?? devices[0];
+  location.replace(`d/${encodeURIComponent(id)}/`);
+})();
 </script>
 </body>
 </html>

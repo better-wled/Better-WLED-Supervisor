@@ -51,6 +51,9 @@
     <p id="release"></p>
     <div id="devices"></div>
     <div class="row actions"><button id="add" class="main">Add a device</button><button id="check">Check for new WLED version</button></div>
+    <h2>Backups</h2>
+    <p class="quiet">Settings, presets and firmware, saved before every update. The last five of each controller are kept. Passwords are not in them; they stay on the controller.</p>
+    <div id="backups"></div>
     <h2>Wi-Fi</h2>
     <p class="quiet">Built into the firmware, so a new or erased device connects by itself. Stored only in Home Assistant.</p>
     <form id="wifi" autocomplete="off">
@@ -132,6 +135,12 @@ async function load() {
   } catch { say("Could not load the devices. Reload to try again."); return; }
   say("");
   draw();
+  const wanted = location.hash.match(/^#new(?:=(\w+))?$/); // from the list of controllers in WLED
+  if (wanted) {
+    history.replaceState(null, "", location.pathname);
+    openEdit();
+    if (wanted[1]) { edit.mac.value = wanted[1]; edit.mac.onchange(); }
+  }
   if (edit.hidden) $("list").hidden = false;
   if (state.jobs.some(busy)) poll();
 }
@@ -165,6 +174,7 @@ function draw() {
   const open = new Set([...document.querySelectorAll("#devices details[open]")].map((d) => d.dataset.id));
   const focused = document.activeElement?.dataset?.key;
   $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("p", { textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
+  drawBackups();
   if (focused) document.querySelector(`[data-key="${focused}"]`)?.focus();
   $("wifi-set").textContent = state.wifi.set ? "A password is saved. Leave empty to keep it." : "";
   if (document.activeElement?.form !== wifi && !wifi.dataset.dirty) wifi.ssid.value = state.wifi.ssid;
@@ -175,13 +185,15 @@ function row(device, job, open) {
   const board = state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
   const button = (text, action, main) => { const b = el("button", { textContent: text, className: main ? "main" : "" }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id); return b; };
-  const status = controller
+  const status = controller && !controller.ours
+    ? `Running the regular WLED ${controller.version}.`
+    : controller
     ? (device.update ? `Running ${controller.version}. Version ${state.version} is available.` : `Running ${controller.version}.`)
     : device.mac ? "Not responding." : image ? "Not installed yet, or not in the controller list yet." : "Not built yet.";
   const buttons = [];
   if (working) buttons.push(button("Cancel", "cancel"));
   else {
-    if (controller && (device.update || !image?.current)) buttons.push(button(device.update ? `Update to ${state.version}` : "Rebuild and install", "update", device.update));
+    if (controller && (device.update || !image?.current)) buttons.push(button(device.update ? `Update to ${state.version}` : controller.ours ? "Rebuild and install" : "Install Better WLED", "update", device.update || !controller.ours));
     else if (controller) buttons.push(button("Install again", "update"));
     if (image?.current) buttons.push(button("Install over USB", () => usb(device), !controller));
     else if (!controller) buttons.push(button("Build firmware", "build", true));
@@ -190,7 +202,7 @@ function row(device, job, open) {
   const parts = [el("h3", { textContent: device.name }), el("p", { className: "quiet", textContent: `${board}. ${status}` })];
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
-    parts.push(el("p", { className: job.state === "failed" ? "bad" : job.state === "done" ? "good" : "", textContent: job.state === "running" ? `${job.step}… ${minutes}` : job.step }));
+    parts.push(el("p", { className: job.state === "failed" ? "bad" : job.state === "done" ? "good" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
     const log = el("pre", { tabIndex: 0 });
     const details = el("details", { open: open.has(id) }, el("summary", { textContent: "Build log" }), log);
     details.dataset.id = id;
@@ -200,6 +212,22 @@ function row(device, job, open) {
   }
   parts.push(el("div", { className: "row", style: "margin-top:12px" }, ...buttons));
   return el("article", { className: "device" }, ...parts);
+}
+
+function drawBackups() {
+  const online = new Set([...state.controllers, ...state.devices.map((d) => d.controller).filter(Boolean)].map((c) => c.mac));
+  $("backups").replaceChildren(...(state.backups.length ? state.backups.map((backup) => {
+    const when = new Date(backup.created).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const restore = el("button", { textContent: "Restore", disabled: !online.has(backup.mac) });
+    restore.onclick = () => { if (confirm(`Restore ${backup.name} to ${when}? This replaces its current settings and presets${backup.firmware ? ` and goes back to WLED ${backup.version}` : ""}.`)) act(restore, "restore", backup.id); };
+    const forget = el("button", { textContent: "Delete" });
+    forget.onclick = () => { if (confirm(`Delete the backup of ${backup.name} from ${when}?`)) act(forget, "forget", backup.id); };
+    const job = state.jobs.find((j) => j.device === backup.mac);
+    return el("article", { className: "device" }, el("h3", { textContent: backup.name }),
+      el("p", { className: "quiet", textContent: `${when}. WLED ${backup.version}${backup.firmware ? "" : ", settings and presets only"}.${online.has(backup.mac) ? "" : " The controller is not responding."}` }),
+      ...(job ? [el("p", { className: job.state === "failed" ? "bad" : "", textContent: job.step })] : []),
+      el("div", { className: "row" }, restore, el("a", { className: "button", href: `backups/${backup.id}.zip`, download: "", textContent: "Download" }), forget));
+  }) : [el("p", { textContent: "No backups yet." })]));
 }
 
 /* --- Edit --- */
@@ -257,6 +285,7 @@ edit.onsubmit = async (event) => {
 };
 function close() { $("title").textContent = "Firmware"; show("list"); load(); }
 $("cancel-edit").onclick = close;
+$("back").onclick = (event) => { if (!edit.hidden) { event.preventDefault(); close(); } };
 $("add-output").onclick = () => { const line = output(); $("outputs").append(line); line.querySelector("select").focus(); };
 $("delete").onclick = async () => {
   if (!confirm(`Delete ${editing.name} and its firmware from this list? The device itself is not changed.`)) return;

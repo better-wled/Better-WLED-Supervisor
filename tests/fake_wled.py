@@ -1,6 +1,8 @@
 """A stand-in for a WLED controller: enough of its API to load the real interface."""
 
 import copy
+import json
+import re
 
 from aiohttp import WSMsgType, web
 
@@ -32,6 +34,12 @@ class FakeWLED:
             "flash": 4, "lwip": 0, "freeheap": 200000, "uptime": 100, "time": "", "u": {},
             "opt": 79, "brand": "WLED", "product": "FOSS", "mac": "aabbccddeeff", "ip": "",
         }
+        self.files = {
+            "cfg.json": b'{"id": {"name": "%s"}}' % name.encode(),
+            "presets.json": json.dumps(
+                {"0": {}, "1": {"n": f"Preset of {name}", "on": True}}
+            ).encode(),
+        }
         self.pin = ""
         self.locked = False
         self.update_locked = False
@@ -54,12 +62,13 @@ class FakeWLED:
                 "info": self.info, "state": self.state, "eff": ["Solid", "Blink"],
                 "effects": ["Solid", "Blink"], "pal": ["Default", "Random"],
                 "palettes": ["Default", "Random"], "fxdata": ["", "!,!;!,!;!;01"], "palx": preset,
-                "nodes": {"nodes": []}, "cfg": {"rev": [1, 0], "um": {}}, "pins": {"pins": []},
+                "nodes": {"nodes": []}, "pins": {"pins": []},
             }
+            answers["cfg"] = {"rev": [1, 0], "um": {}, "nw": {"ins": [{"ssid": "Home"}]}}
             both = {"state": self.state, "info": self.info}
             return web.json_response(answers.get(what, both), headers=headers)
-        if path == "/presets.json":
-            return web.json_response({"0": {}, "1": {"n": f"Preset of {self.info['name']}", "on": True}})
+        if path[1:] in self.files:
+            return web.Response(body=self.files[path[1:]], content_type="application/json")
         if path == "/skin.css":
             return web.Response(text="", content_type="text/css")
         if path == "/settings/s.js":
@@ -80,13 +89,24 @@ class FakeWLED:
             page.set_status(401)
             return page
         if path == "/update" and request.method == "POST":
-            # Restarts with the new version.
-            self.info.update(ver="16.1.0", uptime=1)
+            # Restarts with the new version. Tests mark regular firmware with "OFFICIAL <version>".
+            official = re.search(rb"OFFICIAL ([\d.]+)", body)
+            self.info.update(
+                ver=official[1].decode() if official else "16.1.0", uptime=1,
+                repo="wled/WLED" if official else "better-wled/Better-WLED",
+            )
             return self.message("Update successful! Rebooting...", "RP")
         if path == "/upload":
+            name, content = re.search(
+                rb'filename="/?([^"%]+)".*?\r\n\r\n(.*)\r\n--', body, re.S
+            ).groups()
+            self.files[name.decode()] = content
+            if name == b"cfg.json":
+                self.info["uptime"] = 1
             return web.Response(text="File Uploaded!")
         if path == "/edit" and "func" in request.query:
-            return web.json_response([{"name": "presets.json", "type": "file", "size": 10}])
+            names = [*self.files, "wsec.json"]
+            return web.json_response([{"name": n, "type": "file", "size": 10} for n in names])
         if path == "/" or path == "/update":
             return web.Response(
                 text=f"<html><head><title>own page</title></head><body>own {path}"

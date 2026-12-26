@@ -1,0 +1,163 @@
+/* Added to WLED's interface: the list of controllers in the toolbar, and the offer to install
+   firmware. Runs inside WLED's page, so everything is in this function and named better-*. */
+(() => {
+  const { root, id } = document.currentScript.dataset;
+  const SELECTED = "better-wled/selected";
+  const make = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  document.head.append(make("style", { textContent: `
+    .better-pick { position: relative; float: left; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 44px; max-width: 240px; padding: var(--tbp, 14px 14px 10px 14px); font-size: 17px; color: var(--c-c, #ccc); cursor: pointer; }
+    .better-pick:hover { background: var(--c-tbh, #333); color: var(--c-e, #eee); }
+    .better-pick:focus-within { outline: 2px solid var(--c-l, #48a); outline-offset: -2px; }
+    .better-icon { height: 24px; margin: -2px 0 3px; }
+    .better-pick p { max-width: 100%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .better-pick p::after { content: " ▾"; }
+    .better-pick select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; font-size: 16px; color: #eee; background: #222; }
+    @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
+    @media (max-width: 1023px) { .better-pick { float: none; flex-direction: row; gap: 8px; max-width: none; min-height: 44px; padding: 4px 12px; } .better-icon { margin: 0; } }
+    .better-overlay { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
+    .better-dialog { box-sizing: border-box; max-width: 500px; max-height: calc(100% - 40px); margin: 20px; padding: 25px; overflow: auto; border-radius: 10px; background: var(--c-1, #111); color: var(--c-f, #fff); box-shadow: 0 4px 6px rgba(0,0,0,.3); }
+    .better-dialog h2 { margin-top: 0; }
+    .better-dialog label { display: block; margin: 12px 0; text-align: left; }
+    .better-dialog input:not([type=checkbox]) { box-sizing: border-box; width: 100%; margin: 4px 0 0; padding: 10px; font: inherit; text-align: left; color: inherit; background: var(--c-3, #333); border: 1px solid var(--c-5, #555); border-radius: 10px; }
+    .better-dialog [role=alert] { color: #ff9b8f; }
+    .better-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }
+    .better-buttons .btn { margin: 0; }` }));
+
+  /* --- The list of controllers --- */
+  const select = make("select", { ariaLabel: "Controller" });
+  const label = make("p", { className: "tab-label", textContent: "Controllers" });
+  const icon = make("span", { className: "better-icon", ariaHidden: "true", innerHTML: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>' });
+  const picker = make("div", { className: "better-pick" }, icon, label, select);
+
+  async function list() {
+    let devices;
+    try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
+    if (document.activeElement === select && select.options.length) return; // do not change an open list
+    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), new Option("+ New Device", "+"));
+    if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
+    select.value = devices.some((device) => device.id === id) ? id : "";
+    label.textContent = select.selectedOptions[0].text;
+    window.size?.();
+  }
+  select.onchange = () => {
+    if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
+    if (!select.value) return;
+    localStorage.setItem(SELECTED, select.value);
+    label.textContent = select.selectedOptions[0].text;
+    location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
+  };
+
+  /* --- The offer to install --- */
+  async function api(path, body) {
+    const response = await fetch(`${root}/firmware/${path}`, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const answer = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(answer.error || "Better WLED did not answer. Try again.");
+    return answer;
+  }
+
+  function dialog(title, ...content) {
+    const heading = make("h2", { textContent: title, id: "better-title", tabIndex: -1 });
+    const box = make("div", { className: "better-dialog", role: "dialog", ariaModal: "true" }, heading, ...content);
+    box.setAttribute("aria-labelledby", "better-title");
+    const overlay = make("div", { className: "better-overlay" }, box);
+    document.body.append(overlay);
+    heading.focus();
+    return overlay;
+  }
+  const button = (text, onclick) => make("button", { className: "btn", type: "button", textContent: text, onclick });
+  const text = (content) => make("p", { textContent: content });
+
+  function offer(info) {
+    const install = info.kind === "install";
+    const alert = make("p", { role: "alert" });
+    const never = make("input", { type: "checkbox" });
+    const ssid = make("input", { value: info.ssid, maxLength: 32, autocomplete: "off" });
+    const password = make("input", { type: "password", maxLength: 64, autocomplete: "new-password" });
+    const wifi = info.wifi_needed ? [
+      text("Enter your Wi-Fi, so that it is built in and the controller reconnects by itself even after a reset."),
+      make("label", {}, "Network name", ssid), make("label", {}, "Password", password),
+    ] : [];
+    const start = async (backupOnly) => {
+      alert.textContent = "";
+      buttons.forEach((b) => { b.disabled = true; });
+      try {
+        const body = backupOnly || !info.wifi_needed ? {} : { wifi: { ssid: ssid.value, password: password.value } };
+        const { id: job } = await api(`${backupOnly ? "backup" : "upgrade"}/${info.mac}`, body);
+        overlay.remove();
+        progress(info, job);
+      } catch (error) {
+        alert.textContent = error.message;
+        buttons.forEach((b) => { b.disabled = false; });
+      }
+    };
+    const buttons = [
+      info.board
+        ? button(install ? "Back up and install" : "Back up and update", () => start(false))
+        : button("Choose the board", () => { location.href = `${root}/firmware/#new=${info.mac}`; }),
+      button("Only back up", () => start(true)),
+      button("Not now", async () => {
+        overlay.remove();
+        await api(`dismiss/${info.mac}`, { never: never.checked }).catch(() => {});
+      }),
+    ];
+    const overlay = dialog(
+      install ? "✨ Install Better WLED?" : "✨ New WLED version",
+      text(install
+        ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over Wi-Fi.`
+        : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over Wi-Fi.`),
+      text("Your settings and presets stay as they are. A backup is saved first, so you can go back."),
+      ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
+      make("label", {}, never, " Don't ask again for this controller"),
+      alert, make("div", { className: "better-buttons" }, ...buttons),
+    );
+  }
+
+  async function progress(info, key) {
+    const step = make("p", { role: "status", textContent: "Starting…" });
+    const close = button("Continue in the background", () => { open = false; overlay.remove(); });
+    let open = true;
+    const overlay = dialog(info.name, step, make("div", { className: "better-buttons" }, close));
+    while (open) {
+      try {
+        const job = (await api("jobs")).find((j) => j.device === key);
+        if (!job) { close.click(); return; }
+        const running = job.state === "running" || job.state === "waiting";
+        const time = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
+        step.textContent = job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${time}` : job.step;
+        if (!running) {
+          close.textContent = "Close";
+          if (job.state === "done" && job.action === "update") close.onclick = () => location.reload();
+          return;
+        }
+      } catch { /* the app may be busy; ask again */ }
+      await pause(2000);
+    }
+  }
+
+  async function ask() {
+    await pause(1500); // let WLED load first; it can only answer a few requests at a time
+    let info;
+    try { info = await api(`offer/${id}`); } catch { return; }
+    if (!info.kind) return;
+    // WLED has a pop-up of its own after an update.
+    while (document.getElementById("versionUpgradeOverlay")) await pause(1000);
+    offer(info);
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    const toolbar = document.querySelector(".top .btnwrap"), place = document.getElementById("better-place");
+    if (!toolbar && !place) return;
+    if (place) place.append(picker);
+    else {
+      const wide = matchMedia("(min-width: 1024px)");
+      const arrange = () => { if (wide.matches) toolbar.append(picker); else toolbar.parentElement.before(picker); window.size?.(); };
+      wide.addEventListener("change", arrange);
+      arrange();
+      ask();
+    }
+    list();
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) list(); });
+  });
+})();

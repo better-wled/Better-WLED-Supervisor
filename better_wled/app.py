@@ -1,10 +1,11 @@
 """One WLED interface for every controller, inside Home Assistant.
 
-/                 the dropdown, with the selected controller below it
+/                 opens the controller used last
 /devices          the controllers, as JSON
 /firmware/        building and installing firmware (firmware.py)
 /d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/,
                   and everything else (JSON API, settings, WebSocket) from the controller
+/better.js        added to WLED's main page: the list of controllers and firmware offers
 """
 
 import asyncio
@@ -70,26 +71,39 @@ REWRITES = [
 ]
 # All controllers share one browser storage here (and Home Assistant's). Keep each one's cached
 # presets and palettes apart; the look of the interface stays shared.
-STORAGE_SHIM = """<script>(()=>{const s=window.localStorage,shared=["wledUiCfg","pcm"],
+STORAGE_SHIM = """<script>(()=>{const s=window.localStorage,shared=["wledUiCfg","pcm","better-wled/selected"],
 k=n=>shared.includes(n)?n:"better-wled/%s/"+n;
 Object.defineProperty(window,"localStorage",{value:{getItem:n=>s.getItem(k(n)),
 setItem:(n,v)=>s.setItem(k(n),v),removeItem:n=>s.removeItem(k(n))}})})()</script>"""
 
 
-def rewrite(text: str, base: str, device_id: str, is_html: bool) -> str:
+BETTER_JS = (HERE / "better.js").read_text()
+BETTER_VERSION = hashlib.sha256(BETTER_JS.encode()).hexdigest()[:8]
+
+
+def better_script(root: str, device_id: str = "") -> str:
+    return (
+        f'<script src="{root}/better.js?{BETTER_VERSION}" data-root="{root}" '
+        f'data-id="{device_id}"></script>'
+    )
+
+
+def rewrite(text: str, base: str, device_id: str, is_html: bool, main: bool = False) -> str:
     for pattern, replacement in REWRITES:
         text = pattern.sub(replacement.replace("{base}", base), text)
     if is_html:
-        text = re.sub(
-            r"<head[^>]*>", lambda m: m[0] + STORAGE_SHIM % device_id, text, count=1, flags=re.I
-        )
+        added = STORAGE_SHIM % device_id
+        if main:
+            added += better_script(base.removesuffix(f"/d/{device_id}"), device_id)
+        text = re.sub(r"<head[^>]*>", lambda m: m[0] + added, text, count=1, flags=re.I)
     return text
 
 
 @functools.lru_cache(maxsize=1024)
 def bundled(version: str, file: str, base: str, device_id: str) -> tuple[str, str]:
     """A page of the bundled interface, and its ETag."""
-    text = rewrite((UI / version / file).read_text(), base, device_id, file.endswith(".htm"))
+    text = rewrite((UI / version / file).read_text(), base, device_id, file.endswith(".htm"),
+                   file == "index.htm")
     return text, hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -166,11 +180,12 @@ def base_path(request: web.Request) -> str:
     return path if re.fullmatch(r"[\w/.-]*", path) else ""
 
 
-def problem(status: int, title: str, detail: str) -> web.Response:
+def problem(request: web.Request, status: int, title: str, detail: str) -> web.Response:
     return web.Response(
         status=status,
         content_type="text/html",
         text=(HERE / "problem.html").read_text()
+        .replace("{script}", better_script(base_path(request), request.match_info.get("id", "")))
         .replace("{title}", html.escape(title))
         .replace("{detail}", html.escape(detail)),
     )
@@ -184,6 +199,14 @@ async def show_index(request: web.Request) -> web.Response:
     )
 
 
+async def show_script(request: web.Request) -> web.Response:
+    return web.Response(
+        text=BETTER_JS,
+        content_type="application/javascript",
+        headers={"Cache-Control": "max-age=31536000, immutable"},
+    )
+
+
 async def list_devices(request: web.Request) -> web.Response:
     await refresh_devices(request.app)
     devices = sorted(request.app["devices"].values(), key=lambda device: device.name.lower())
@@ -194,7 +217,7 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
     app = request.app
     device = app["devices"].get(request.match_info["id"])
     if device is None:
-        return problem(404, "Unknown controller", "It is no longer in the list.")
+        return problem(request, 404, "Unknown controller", "It is no longer in the list.")
     path = request.match_info["path"]
     base = f"{base_path(request)}/d/{device.id}"
     if request.headers.get("Upgrade", "").lower() == "websocket":
@@ -214,7 +237,9 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
         return await proxy(request, device, path, base)
     except CONTROLLER_ERRORS as err:
         log.warning("%s (%s): %s", device.name, device.host, str(err) or "timed out")
-        return problem(502, f"{device.name} is not responding", f"No answer from {device.host}.")
+        return problem(
+            request, 502, f"{device.name} is not responding", f"No answer from {device.host}."
+        )
 
 
 async def serve_page(
@@ -226,7 +251,7 @@ async def serve_page(
         async with request.app["http"].get(f"http://{device.host}/settings/s.js?p=10") as response:
             if response.status == 401:
                 if path == "edit":
-                    return problem(401, "Settings are locked", "Enter the PIN in Config first.")
+                    return problem(request, 401, "Settings are locked", "Enter the PIN in Config first.")
                 file, status = "pin.htm", 401
     text, etag = bundled(version, file, base, device.id)
     response = web.Response(
@@ -275,7 +300,9 @@ async def proxy(request: web.Request, device: Device, path: str, base: str) -> w
         # when this app has none for its version. s.js holds settings: pass those on untouched.
         if content_type == "text/html" or (path in PAGES and path.endswith(".js")):
             text = body.decode("utf-8", errors="replace")
-            body = rewrite(text, base, device.id, content_type == "text/html").encode()
+            body = rewrite(
+                text, base, device.id, content_type == "text/html", main=path == ""
+            ).encode()
         return web.Response(status=upstream.status, body=body, headers=kept)
 
 
@@ -338,6 +365,7 @@ def create_app() -> web.Application:
     app.cleanup_ctx.append(sessions)
     app.router.add_get("/", show_index)
     app.router.add_get("/devices", list_devices)
+    app.router.add_get("/better.js", show_script)
     firmware.setup(app, refresh_devices)
     app.router.add_route("*", "/d/{id}/{path:.*}", handle_device)
     return app

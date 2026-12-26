@@ -8,7 +8,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
     && pip install --no-cache-dir "aiohttp>=3.13,<4" platformio==6.1.17
 WORKDIR /app
-COPY app.py firmware.py index.html problem.html firmware.html ./
+COPY app.py firmware.py better.js index.html problem.html firmware.html ./
 COPY ui ./ui
 COPY usb ./usb
 ENV PYTHONUNBUFFERED=1
