@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.1
+
+- The dropdown's list is the original one again. Only **+ New Device** has a different background
+
 ## 1.14.0
 
 - A console shows what is happening while firmware is installed: in the window in WLED's interface, on the
