@@ -112,10 +112,9 @@ class FakeWLED:
             return page
         if path == "/better/trust" and self.keys:
             self.challenge = secrets.token_hex(16)
-            return web.json_response(
-                {"keys": [trust.key_id(key) for key in self.keys], "challenge": self.challenge,
-                 "device": self.device, "home": "192.0.2.1", "config": self.started, "revision": self.revision}
-            )
+            known = {"device": self.device, "home": "192.0.2.1", "config": self.started, "revision": self.revision}
+            return web.json_response({"keys": [trust.key_id(key) for key in self.keys], "challenge": self.challenge,
+                                      **(known if self.syncs else {})})
         if path == "/better/revision" and self.keys:
             revision = request.query["revision"]
             if not self.signed(request, revision.encode(), trust.REVISION):
@@ -157,6 +156,7 @@ class FakeWLED:
 
     config = {"rev": [1, 0], "id": {"sui": True}, "um": {}, "nw": {"ins": [{"ssid": "Home"}]},
               "hw": {"led": {"ins": [{"pin": [16], "len": 60}]}}}
+    syncs = True  # its firmware gets the configuration from Home Assistant
     known_keys = ()  # what tests look for in a firmware file
 
     def signed(self, request: web.Request, content: bytes, purpose: bytes = trust.UPDATE) -> bool:

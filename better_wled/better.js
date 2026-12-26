@@ -16,7 +16,7 @@
     .better-pick select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; font-size: 16px; color: #eee; background: #222; }
     @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) { .better-pick { float: none; flex-direction: row; gap: 8px; max-width: none; min-height: 44px; padding: 4px 12px; } .better-icon { margin: 0; } }
-    .better-overlay { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
+    .better-overlay { position: fixed; inset: 0; z-index: 10001; /* above WLED's own pop-up */ display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
     .better-dialog { box-sizing: border-box; max-width: 500px; max-height: calc(100% - 40px); margin: 20px; padding: 25px; overflow: auto; border-radius: 10px; background: var(--c-1, #111); color: var(--c-f, #fff); box-shadow: 0 4px 6px rgba(0,0,0,.3); }
     .better-dialog h2 { margin-top: 0; }
     .better-dialog label { display: block; margin: 12px 0; text-align: left; }
@@ -35,13 +35,15 @@
     let devices;
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
     if (document.activeElement === select && select.options.length) return; // do not change an open list
-    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), new Option("+ New Device", "+"));
+    const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
+    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), new Option("+ New Device", "+"));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
     select.value = devices.some((device) => device.id === id) ? id : "";
     label.textContent = select.selectedOptions[0].text;
     window.size?.();
   }
   select.onchange = () => {
+    if (select.value === "!") { select.value = id; ask(true); return; }
     if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
     if (!select.value) return;
     localStorage.setItem(SELECTED, select.value);
@@ -86,6 +88,7 @@
         const body = backupOnly || !info.wifi_needed ? {} : { wifi: { ssid: ssid.value, password: password.value } };
         const { id: job } = await api(`${backupOnly ? "backup" : "upgrade"}/${info.mac}`, body);
         overlay.remove();
+        shown = false;
         progress(info, job);
       } catch (error) {
         alert.textContent = error.message;
@@ -99,12 +102,15 @@
       button("Only back up", () => start(true)),
       button("Not now", async () => {
         overlay.remove();
+        shown = false;
         await api(`dismiss/${info.mac}`, { never: never.checked }).catch(() => {});
       }),
     ];
     const overlay = dialog(
-      install ? "✨ Install Better WLED?" : "✨ New WLED version",
-      text(install
+      install ? "✨ Install Better WLED?" : info.kind === "refresh" ? "✨ Update Better WLED" : "✨ New WLED version",
+      text(info.kind === "refresh"
+        ? `Better WLED can now keep the configuration of ${info.name} in Home Assistant. It needs to update the controller once for that, over WiFi.`
+        : install
         ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over WiFi.`
         : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over WiFi.`),
       text("Your settings and presets stay as they are. A backup is saved first, so you can go back."),
@@ -136,13 +142,18 @@
     }
   }
 
-  async function ask() {
-    await pause(1500); // let WLED load first; it can only answer a few requests at a time
+  let shown = false;
+  async function ask(asked = false) {
+    if (!asked) await pause(1500); // let WLED load first; it can only answer a few requests at a time
     let info;
-    try { info = await api(`offer/${id}`); } catch { return; }
-    if (!info.kind) return;
-    // WLED has a pop-up of its own after an update.
-    while (document.getElementById("versionUpgradeOverlay")) await pause(1000);
+    try { info = await api(`offer/${id}${asked ? "?asked" : ""}`); } catch (error) { if (!asked) return; info = { reason: error.message }; }
+    if (shown) return;
+    if (!info.kind) {
+      if (!asked) return;
+      const overlay = dialog("Install Better WLED", text(info.reason), make("div", { className: "better-buttons" }, button("Close", () => overlay.remove())));
+      return;
+    }
+    shown = true;
     offer(info);
   }
 

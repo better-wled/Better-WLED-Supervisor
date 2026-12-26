@@ -163,9 +163,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
             raise web.HTTPNotFound
         return web.Response(body=b"\xe9" + bytes(12) + b"OFFICIAL 16.0.0")
 
-    async def offer(self):
+    async def offer(self, query=""):
         [listed] = await (await self.client.get("/devices")).json()
-        return await (await self.client.get(f"/firmware/offer/{listed['id']}")).json()
+        return await (await self.client.get(f"/firmware/offer/{listed['id']}{query}")).json()
 
     async def post(self, path, body=None, status=200):
         response = await self.client.post(f"/firmware/{path}", json=body or {})
@@ -242,13 +242,36 @@ class FirmwareTest(Base):
         mac = (await self.offer())["mac"]
         await self.post(f"dismiss/{mac}")
         self.assertEqual(await self.offer(), {})
-        self.latest = "v16.2.0"
-        await self.post("check")
+        self.assertEqual((await self.offer("?asked"))["kind"], "install")
+        dismissed = self.client.app["firmware"].data["dismissed"]
+        dismissed[mac] -= firmware.NOT_NOW  # a day later
+        self.assertEqual((await self.offer())["kind"], "install")
+        dismissed[mac] = "v16.1.0"  # from before 1.6.1, when it lasted until the next release
         self.assertEqual((await self.offer())["kind"], "install")
         await self.post(f"dismiss/{mac}", {"never": True})
         self.latest = "v16.3.0"
         await self.post("check")
         self.assertEqual(await self.offer(), {})
+        self.assertEqual((await self.offer("?asked"))["kind"], "install")
+
+    async def test_says_why_there_is_no_offer(self):
+        app = self.client.app["firmware"]
+        async def reason(part):
+            self.assertEqual(await self.offer(), {})
+            self.assertIn(part, (await self.offer("?asked"))["reason"])
+        self.wled.info["ver"] = "16.2.0-dev"
+        await reason("newer than the latest release")
+        release, app.data["release"], self.api_status = app.data["release"], {}, 403
+        await reason("GitHub")
+        app.data["release"], self.api_status = release, 200
+        self.wled.info.update(ver="16.1.0", repo="better-wled/Better-WLED")
+        self.trust_known(app)
+        self.wled.keys = list(self.wled.known_keys)
+        await reason("already runs")
+        with unittest.mock.patch.object(self.wled, "syncs", False):  # firmware from before 1.6.0
+            self.assertEqual((await self.offer())["kind"], "refresh")
+        await self.server.close()
+        await reason("not responding")
 
     async def test_static_ip_is_used_once(self):
         one = await self.post("save", device(**ADDRESS))

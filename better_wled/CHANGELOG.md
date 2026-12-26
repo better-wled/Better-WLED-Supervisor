@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.1
+
+- **Install Better WLED** is now always in the list of controllers, while you view a controller that runs the regular
+  WLED. If it cannot be installed, it says why
+- The offer no longer waits until WLED's own pop-up about sharing hardware details is closed
+- **Not now** hides the offer for a day. Before, it did so until the next WLED release
+- Controllers with firmware from before 1.6.0 are offered the update that lets Home Assistant keep their
+  configuration
+
 ## 1.6.0
 
 - Home Assistant now keeps the configuration of every controller: LEDs, presets and all other settings.

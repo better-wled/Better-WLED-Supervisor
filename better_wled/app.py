@@ -227,7 +227,9 @@ async def show_script(request: web.Request) -> web.Response:
 async def list_devices(request: web.Request) -> web.Response:
     await refresh_devices(request.app)
     devices = sorted(request.app["devices"].values(), key=lambda device: device.name.lower())
-    return web.json_response([{"id": device.id, "name": device.name} for device in devices])
+    return web.json_response([
+        {"id": device.id, "name": device.name, "ours": device.ours} for device in devices
+    ])
 
 
 async def handle_device(request: web.Request) -> web.StreamResponse:

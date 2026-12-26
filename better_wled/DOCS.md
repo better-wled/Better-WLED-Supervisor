@@ -21,6 +21,9 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
 
 ## Update a controller
 
+To install Better WLED on a controller you already have, open it and choose **Install Better WLED** in the list
+of controllers. The app also offers this by itself.
+
 Open a controller that runs the regular WLED or an older version, and the app offers to install the
 latest one. **Back up and install** saves a backup, builds the firmware and sends it over the network.
 The controller keeps its settings and presets, so changes to WiFi or IP settings in this app only

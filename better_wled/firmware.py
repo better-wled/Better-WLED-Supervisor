@@ -51,6 +51,7 @@ FREE_SPACE = 5 * 1024**3
 BUILD_TIMEOUT = 3 * 3600
 CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3"}
 TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
+NOT_NOW = 24 * 3600  # how long "Not now" lasts
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
 
 class Invalid(Exception):
@@ -1041,27 +1042,38 @@ class Firmware:
 
     # --- The offer in WLED's interface ---------------------------------------------------------
 
-    async def offer(self, device) -> dict:
-        """Whether to suggest Better WLED's firmware for a controller, and what to say."""
-        await self.check_release()
+    async def offer(self, device, asked: bool = False) -> dict:
+        """Whether to suggest Better WLED's firmware for a controller, and what to say.
+
+        When someone asked for it, the answer is an offer or the reason why there is none.
+        """
+        await self.check_release(force=asked and not self.data["release"].get("tag"))
         tag = self.data["release"].get("tag")
         info = await self.info(device.host)
         mac, version = str(info["mac"]).lower(), str(info["ver"])
         dismissed = self.data["dismissed"].get(mac)
         key = self.key(mac)
-        if not tag or dismissed in (tag, "never") or any(
-            j.device == key and j.state in ("waiting", "running") for j in self.jobs
-        ):
+        waiting = isinstance(dismissed, (int, float)) and time.time() - dismissed < NOT_NOW
+        if not asked and (dismissed == "never" or waiting):
             return {}
+        if not tag:
+            return {"reason": "Better WLED could not get WLED's latest version from GitHub. Check Home Assistant's "
+                              "internet connection and try again."} if asked else {}
+        if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
+            return {"reason": "Better WLED is already working on this controller. See the Firmware page."} if asked else {}
         older = version_key(version) < version_key(tag)
         if str(info.get("repo", "")).lower() != OWN_BUILD:
             if version_key(version) > version_key(tag):
-                return {}  # a beta or a build of their own; do not suggest going back
+                # A beta or a build of their own; do not suggest going back.
+                return {"reason": f"{device.name} runs WLED {version}, which is newer than the latest release, "
+                                  f"{tag.removeprefix('v')}. Better WLED only builds releases."} if asked else {}
             kind = "install"
         elif older:
             kind = "update"
+        elif version_key(version) == version_key(tag) and "revision" not in (await self.ask_trust(device.host) or {}):
+            kind = "refresh"  # from before Home Assistant kept the configuration
         else:
-            return {}
+            return {"reason": f"{device.name} already runs Better WLED {version}."} if asked else {}
         ssid, wifi_needed = self.data["wifi"]["ssid"], not self.data["wifi"]["ssid"]
         if known := self.data["devices"].get(key):
             wifi_needed = not self.wifi(known)["ssid"]
@@ -1153,9 +1165,10 @@ async def get_offer(request: web.Request) -> web.Response:
     if device is None:
         raise web.HTTPNotFound
     try:
-        return web.json_response(await request.app["firmware"].offer(device))
-    except NETWORK_ERRORS:
-        return web.json_response({})
+        return web.json_response(await request.app["firmware"].offer(device, "asked" in request.query))
+    except NETWORK_ERRORS as err:
+        log.warning("Could not check %s for an offer: %r", device.name, err)
+        return web.json_response({"reason": f"{device.name} is not responding."} if "asked" in request.query else {})
 
 
 async def get_backup(request: web.Request) -> web.StreamResponse:
@@ -1211,8 +1224,7 @@ async def change(request: web.Request) -> web.Response:
                     raise Invalid("The controller is not responding.")
                 firmware.add_job(device_id, name, "backup")
             else:
-                tag = firmware.data["release"].get("tag", "")
-                firmware.data["dismissed"][mac] = "never" if body.get("never") is True else tag
+                firmware.data["dismissed"][mac] = "never" if body.get("never") is True else time.time()
         elif action == "restore" and device_id:
             path = firmware.backup_path(device_id)
             backup_id, device_id = device_id, firmware.key(path.stem[:12])
