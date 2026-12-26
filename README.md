@@ -5,7 +5,7 @@ the dropdown; the rest is WLED as you know it.
 
 ## Install
 
-[![Add this repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fgeorgelev06%2FBetter-WLED-App)
+[![Add this repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fbetter-wled%2FBetter-WLED-Supervisor)
 
 Or add it yourself:
 
@@ -13,7 +13,7 @@ Or add it yourself:
    the menu. Add this address:
 
    ```text
-   https://github.com/georgelev06/Better-WLED-App
+   https://github.com/better-wled/Better-WLED-Supervisor
    ```
 
 2. Open **Better WLED** in the store, install and start it, and turn on **Show in sidebar**.
