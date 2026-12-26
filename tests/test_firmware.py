@@ -33,6 +33,7 @@ GIT = """#!/bin/sh
 [ "$1" = clone ] || exit 0
 for to; do :; done
 mkdir -p "$to/wled00"; echo "-DWLED_USE_MY_CONFIG" > "$to/platformio.ini"
+echo "WLED_GLOBAL bool otaSameSubnet  _INIT(true);  // comment" > "$to/wled00/wled.h"
 """
 NPM = """#!/bin/sh
 [ "$1" = run ] && touch wled00/html_ui.h
@@ -322,6 +323,18 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         await self.post(f"update/{one}")
         self.assertIn("unlock", (await self.finished(one))["step"])
         self.assertFalse(any(r[0] == "POST /update" for r in self.wled.requests))
+
+    async def test_updates_from_other_networks(self):
+        self.wled.other_network = True
+        one = await self.add_existing()
+        await self.post(f"update/{one}")
+        self.assertIn("Only allow update from same network", (await self.finished(one))["step"])
+        header = firmware.DATA / "cache/source/wled00/wled.h"
+        self.assertIn("otaSameSubnet  _INIT(false);  // comment", header.read_text())
+        firmware.change_defaults(header.parent.parent)  # can be repeated
+        header.write_text("bool renamed _INIT(true);")
+        with self.assertRaises(firmware.Failed):
+            firmware.change_defaults(header.parent.parent)
 
     async def test_failed_build_and_cancel(self):
         await self.post("wifi", WIFI)

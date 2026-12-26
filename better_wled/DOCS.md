@@ -24,6 +24,19 @@ latest one. **Back up and install** saves a backup, builds the firmware and send
 The controller keeps its settings and presets, so changes to Wi-Fi, LEDs or pins in this app only
 apply to new or erased devices.
 
+### Controllers on another network
+
+Firmware from this app lets new and erased devices be updated from any private network, so Home
+Assistant and the controllers can be on separate VLANs. Public addresses are still refused. Anything on
+your private networks that can reach a controller can then update it; to prevent that, set a PIN under
+**Config > Security & Updates** or limit access in your firewall.
+
+Controllers that already run WLED keep their own setting, which normally allows only their own network.
+Change it once: from a device on the controller's network, open the controller at its own address and
+turn off **Only allow update from same network/WiFi** under **Config > Security & Updates**.
+
+### Locked controllers
+
 If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.
 
 ## Backups

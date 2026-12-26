@@ -175,6 +175,25 @@ def clean_device(data: dict, old: dict) -> dict:
     }
 
 
+# Defaults of WLED that have no build option, and Better WLED's instead: file, pattern, new text.
+DEFAULTS = (
+    # Home Assistant and the controllers are often on separate networks (VLANs). WLED still refuses
+    # updates from public addresses.
+    ("wled00/wled.h", r"(bool otaSameSubnet\s+_INIT\()\w+\)", r"\1false)"),
+)
+
+
+def change_defaults(source: pathlib.Path) -> None:
+    for name, pattern, new in DEFAULTS:
+        path = source / name
+        old = path.read_text()
+        text, count = re.subn(pattern, new, old)
+        if count != 1:
+            raise Failed(f"This WLED version has changed {name}. Better WLED needs an update.")
+        if text != old:  # an untouched file is not compiled again
+            path.write_text(text)
+
+
 def my_config(device: dict, wifi: dict) -> str:
     """WLED's own file for personal defaults, wled00/my_config.h."""
     defines = {
@@ -379,7 +398,7 @@ class Firmware:
     def fingerprint(self, device: dict, tag: str) -> str:
         """Changes when the firmware would."""
         return hashlib.sha256(
-            f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}".encode()
+            f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}\n{DEFAULTS}".encode()
         ).hexdigest()
 
     def image(self, device_id: str) -> dict | None:
@@ -566,6 +585,7 @@ class Firmware:
         (source / "platformio_override.ini").write_text(override_ini(device))
         if "WLED_USE_MY_CONFIG" not in (source / "platformio.ini").read_text():
             raise Failed(f"WLED {tag} no longer supports built-in settings. Better WLED needs an update.")
+        change_defaults(source)
         first = not (self.cache / "platformio/platforms").exists()
         job.step = "Building" + (" (the first time also downloads the compilers)" if first else "")
         environment = f"better_{device['board']}"
@@ -657,6 +677,12 @@ class Firmware:
                 timeout=aiohttp.ClientTimeout(total=300, sock_connect=8),
             ) as response:
                 answer = plain(await response.text())
+                if "local subnet" in answer:
+                    raise Failed(
+                        "The controller only accepts updates from its own network. Open it at its own "
+                        "address from a device on that network, turn off “Only allow update from same "
+                        "network/WiFi” under Config > Security & Updates, and try again."
+                    )
                 if response.status != 200:
                     raise Failed(f"The controller refused the firmware: {answer}")
         except (aiohttp.ClientError, TimeoutError) as err:

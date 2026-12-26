@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1
+
+- New devices accept updates from other private networks, so Home Assistant can be on another VLAN
+- If a controller only accepts updates from its own network, the app explains how to change that
+
 ## 1.2.0
 
 - The list of controllers is now part of WLED's own toolbar, with **+ New Device** at the end

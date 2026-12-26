@@ -43,6 +43,7 @@ class FakeWLED:
         self.pin = ""
         self.locked = False
         self.update_locked = False
+        self.other_network = False
         self.requests: list[tuple[str, dict, bytes]] = []
         self.sockets: set[web.WebSocketResponse] = set()
 
@@ -86,6 +87,10 @@ class FakeWLED:
             return self.message("Rebooting now...", "RP")
         if path == "/update" and self.update_locked:
             page = self.message("Access Denied<br>Please unlock OTA in security settings!")
+            page.set_status(401)
+            return page
+        if path == "/update" and request.method == "POST" and self.other_network:
+            page = self.message("Access Denied<br>Client is not on local subnet.")
             page.set_status(401)
             return page
         if path == "/update" and request.method == "POST":
