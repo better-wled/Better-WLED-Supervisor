@@ -701,6 +701,61 @@ class FirmwareTest(Base):
         await self.post(f"save/{one}", change)
         self.assertEqual(len(sent()), 1)  # nothing changed
 
+        # WLED resets these when they are missing.
+        self.wled.config = {"light": {"gc": {"bri": 2.8, "col": 1.0, "val": 2.8}}, "nw": {"linked_remote": ["a1b2c3d4e5f6"]}}
+        await self.post(f"save/{one}", {**change, "name": "Desk 4"})
+        self.assertEqual(self.wled.config["light"]["gc"]["bri"], 2.8)
+        self.assertEqual(self.wled.config["nw"]["linked_remote"], ["a1b2c3d4e5f6"])
+
+        # The PIN, without changing anything else on that page.
+        for wrong in ("12", "0000", "abcd"):
+            self.assertIn("four digits", await self.post(f"save/{one}", {**change, "name": "Desk 4", "new_pin": wrong}, status=400))
+        await self.post(f"save/{one}", {**change, "name": "Desk 5", "pin": "1234", "new_pin": "2468"})
+        self.assertEqual((self.wled.pin, self.wled.security, self.wled.config["id"]["name"]), ("2468", {"SU"}, "Desk 5"))
+        self.assertTrue((await self.state())["devices"][0]["has_pin"])
+        await self.post(f"save/{one}", {**change, "name": "Desk 5", "new_pin": ""})
+        self.assertEqual((self.wled.pin, (await self.state())["devices"][0]["has_pin"]), ("", False))
+
+    async def test_look_for_all(self):
+        answer = await self.client.get("/firmware/look.js")
+        self.assertEqual(await answer.text(), "")  # until it is saved once, each browser has its own
+        look = '{"theme":{"base":"light"},"x":"</script>"}'
+        await self.post("ui", {"look": look})
+        self.assertEqual(self.client.app["firmware"].data["common"], {})
+        script = await (await self.client.get("/firmware/look.js")).text()
+        self.assertIn("light", script)
+        self.assertNotIn("</script>", script)
+        for wrong in ("[]", "{", None):
+            await self.post("ui", {"look": wrong}, status=400)
+        [listed] = await (await self.client.get("/devices")).json()
+        page = f"/d/{listed['id']}/skin.css"
+        response = await self.client.post("/firmware/look/skin.css", data=b"body{}")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await (await self.client.get(page)).text(), "")  # the regular WLED has its own
+        self.wled.info["repo"] = firmware.OWN_BUILD
+        next(iter(self.client.app["devices"].values()))._checked = float("-inf")
+        self.assertEqual(await (await self.client.get(page)).text(), "body{}")
+        self.assertEqual((await self.client.post("/firmware/look/other.css", data=b"x")).status, 404)
+        self.assertEqual((await self.client.post("/firmware/look/skin.css", data=b"x" * (1024**2 + 1))).status, 400)
+
+    async def test_espnow(self):
+        self.wled.info["repo"] = firmware.OWN_BUILD
+        self.wled.config = {"nw": {"espnow": False, "linked_remote": ["a1b2c3d4e5f6"]}}
+        [listed] = await (await self.client.get("/devices")).json()
+        await self.post(f"espnow/{listed['id']}", {"on": True})
+        self.assertEqual(self.wled.config["nw"], {"espnow": True, "linked_remote": ["a1b2c3d4e5f6"]})
+        await self.post(f"espnow/{listed['id']}", {"on": True, "link": "FFb2c3d4e5f6"})
+        self.assertEqual(self.wled.config["nw"]["linked_remote"], ["FFb2c3d4e5f6"])
+        await self.post(f"espnow/{listed['id']}", {"on": True, "link": "x"}, status=400)
+        await self.post("espnow/other", {"on": True}, status=400)
+
+    async def test_time_is_checked(self):
+        good = {"en": True, "host": "pool.ntp.org", "tz": 2, "offset": 0, "ampm": False, "lt": 52.123, "ln": -4}
+        await self.post("time", good)
+        self.assertEqual(self.client.app["firmware"].common(), {"if": {"ntp": {**good, "lt": 52.12}}})
+        for wrong in ({"tz": "2"}, {"lt": 91}, {"offset": True}, {"host": "x" * 33}):
+            await self.post("time", {**good, **wrong}, status=400)
+
     async def test_ready_made_firmware(self):
         await self.publish()
         await self.post("wifi", WIFI)

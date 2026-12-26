@@ -92,6 +92,27 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("does not have the interface", page)
         self.assertIn("better.js", page)
 
+    async def test_only_better_wled_gets_other_settings(self):
+        pages = ("", "settings", "settings/wifi", "settings/sync", "settings/time", "settings/ui")
+        for page in pages:
+            text = await self.text(f"{self.desk}/{page}")
+            self.assertNotIn("settings.js", text)
+            self.assertNotIn("look.js", text)
+            self.assertNotIn("#buttonNodes,", text)
+        self.assertIn("Security", await self.text(f"{self.desk}/settings/sec"))
+        self.wled.info["repo"] = "better-wled/Better-WLED"
+        for device in self.client.app["devices"].values():
+            device._checked = float("-inf")
+        for page in pages:
+            text = await self.text(f"{self.desk}/{page}")
+            self.assertIn("firmware/look.js", text)
+            self.assertEqual("settings.js" in text, page != "")
+            self.assertEqual("#buttonNodes," in text, page == "")
+        self.assertIn('data-page="time"', await self.text(f"{self.desk}/settings/time"))
+        response = await self.client.get(f"{self.desk}/settings/sec", allow_redirects=False)
+        self.assertTrue(response.headers["Location"].endswith(f"{self.desk}/settings"))
+        self.assertIn("Better WLED", await self.text("/settings.js"))
+
     async def test_api_hides_home_assistant(self):
         response = await self.client.post(
             f"{self.desk}/json/state", json={"bri": 42},

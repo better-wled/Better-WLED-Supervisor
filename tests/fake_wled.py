@@ -53,6 +53,8 @@ class FakeWLED:
             ).encode(),
         }
         self.pin = ""
+        self.security = {"SU"}
+        self.scripts = {}  # what /settings/s.js fills in, by page
         self.locked = False
         self.update_locked = False
         self.other_network = False
@@ -71,6 +73,11 @@ class FakeWLED:
         self.requests.append((f"{request.method} {request.path_qs}", dict(request.headers), body))
         headers = {"Access-Control-Allow-Origin": "*"}
         if path.startswith("/json"):
+            if request.method == "POST" and path == "/json/cfg":
+                if self.locked:
+                    return web.json_response({"error": 1}, status=401)
+                self.configure(await request.json())
+                return web.json_response({"success": True})
             if request.method == "POST":
                 self.update(await request.json())
             what = path.removeprefix("/json").strip("/")
@@ -93,8 +100,13 @@ class FakeWLED:
         if path == "/settings/s.js":
             if self.locked and request.query["p"] != "0":
                 return web.Response(status=401, text="alert('PIN incorrect.');")
+            values = self.scripts.get(request.query["p"], "")
+            if request.query["p"] in ("6", "10") and self.pin:
+                values += 'd.Sf.PIN.value="0000";'
+            if request.query["p"] == "6":
+                values += "".join(f"d.Sf.{name}.checked=1;" for name in sorted(self.security))
             return web.Response(
-                text="function GetV(){var d=document;%s}//top.location" % ('d.Sf.PIN.value="0000";' if self.pin else ""), content_type="application/javascript"
+                text="function GetV(){var d=document;%s}//top.location" % values, content_type="application/javascript"
             )
         if path == "/settings/lock":
             self.locked = bool(self.pin)
@@ -103,6 +115,12 @@ class FakeWLED:
             if self.locked:
                 self.locked = body.decode() != f"PIN={self.pin}"
                 return self.message("PIN accepted")
+            if path == "/settings/sec":
+                form = await request.post()
+                self.security = {name for name in ("NO", "OW", "AO", "SU") if name in form}
+                if form.get("PIN") != "0000":
+                    self.pin = form.get("PIN", self.pin)
+                return self.message("Settings saved.", "RP")
             self.files.setdefault("cfg.json", json.dumps(self.config).encode())
             return self.message("Settings saved.", "RP")
         if path == "/reset":
@@ -196,6 +214,17 @@ class FakeWLED:
             f'function RP(){{top.location.href="../"}}</script></head><body><h2>{text}</h2>'
             f"<script>setTimeout({then or 'Boolean'},1000)</script></body></html>"
         ))
+
+    def configure(self, change: dict) -> None:
+        """WLED keeps what is not sent, but for these two."""
+        def merge(now: dict, new: dict) -> dict:
+            return {**now, **{k: merge(now.get(k) or {}, v) if isinstance(v, dict) else v for k, v in new.items()}}
+
+        self.config = merge(self.config, change)
+        if "nw" in self.config:
+            self.config["nw"]["linked_remote"] = (change.get("nw") or {}).get("linked_remote", [])
+        if "light" in self.config:
+            self.config["light"]["gc"] = (change.get("light") or {}).get("gc", {"bri": 1.0, "col": 2.2, "val": 2.2})
 
     def update(self, change: dict) -> None:
         if "pin" in change and self.pin:

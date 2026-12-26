@@ -145,6 +145,25 @@ def clean_network(data: dict) -> dict:
     return {key: str(value) for key, value in found.items()}
 
 
+LOOK_FILES = ("skin.css", "holidays.json")
+
+
+def look_file(name: str) -> pathlib.Path:
+    """How WLED's interface looks, for all controllers with Better WLED."""
+    return DATA / "look" / name
+
+
+def clean_time(data: dict) -> dict:
+    """As in WLED's settings, under if.ntp."""
+    numbers = {}
+    for key, low, high in (("tz", 0, 254), ("offset", -65500, 65500), ("lt", -90, 90), ("ln", -180, 180)):
+        value = data.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+            raise Invalid("Check the time zone, offset and location.")
+        numbers[key] = int(value) if key in ("tz", "offset") else round(value, 2)
+    return {"en": data.get("en") is True, "host": text(data, "host", "Time server", 1, 32), "ampm": data.get("ampm") is True, **numbers}
+
+
 def clean_power(value: object) -> int:
     if str(value or 0) not in map(str, (0, *POWERS)):
         raise Invalid("Choose one of the listed values for the WiFi power.")
@@ -378,7 +397,7 @@ class Firmware:
         self.file = DATA / "firmware.json"
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
-                     "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "address": "", "detected": ""}
+                     "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
@@ -654,11 +673,61 @@ class Firmware:
             return
         host = controller["host"]
         await self.unlock(host, device["mac"], pin)
-        for path, body in (("cfg", change), ("state", {"rb": True})):
-            async with self.app["http"].post(f"http://{host}/json/{path}", json=body) as response:
-                response.raise_for_status()
-            await asyncio.sleep(2)  # it writes its settings a moment later
+        await self.configure(host, change)
+        await self.restart(host)
+
+    async def configure(self, host: str, change: dict) -> None:
+        """Change some of a controller's settings. Its PIN must have been entered."""
+        session = self.app["http"]
+        async with session.get(f"http://{host}/json/cfg") as response:
+            response.raise_for_status()
+            now = sync.loads(await response.read(), exact=True)
+        # WLED resets these when they are not sent along.
+        if gamma := (now.get("light") or {}).get("gc"):
+            change = {**change, "light": {"gc": gamma, **change.get("light", {})}}
+        if remotes := (now.get("nw") or {}).get("linked_remote"):
+            change = {**change, "nw": {"linked_remote": remotes, **change.get("nw", {})}}
+        async with session.post(
+            f"http://{host}/json/cfg", data=sync.dumps(change), headers={"Content-Type": "application/json"}
+        ) as response:
+            response.raise_for_status()
+
+    async def restart(self, host: str) -> None:
+        await asyncio.sleep(2)  # it writes its settings a moment later
+        async with self.app["http"].post(f"http://{host}/json/state", json={"rb": True}) as response:
+            response.raise_for_status()
         self.sync.changed(host)
+
+    def common(self) -> dict:
+        """The settings that are the same on all controllers with Better WLED, once they were chosen."""
+        common = self.data["common"]
+        return {
+            **({"if": {"ntp": common["time"]}} if "time" in common else {}),
+            **({"id": {"sui": common["simple"]}} if "simple" in common else {}),
+        }
+
+    async def share(self) -> None:
+        """Bring them to the controllers that are on. The others get them at the next regular check."""
+        for controller in await self.controllers():
+            if controller["ours"]:
+                self.sync.changed(controller["host"])
+
+    async def set_pin(self, controller: dict, pin: str) -> None:
+        """Change or remove the PIN that WLED asks for before it shows or changes settings."""
+        if not re.fullmatch(r"(\d{4})?", pin) or pin == "0000":
+            raise Invalid("The new PIN must have four digits, and not be 0000.")
+        host, session = controller["host"], self.app["http"]
+        async with session.get(f"http://{host}/settings/s.js?p=6") as response:
+            response.raise_for_status()
+            script = await response.text()
+        # Saving this page sets everything on it, so send the rest as it is now.
+        now = {name: "on" for name in ("NO", "OW", "AO", "SU") if re.search(rf"d\.Sf\.{name}\.checked=1", script)}
+        async with session.post(f"http://{host}/settings/sec", data={**now, "PIN": pin}) as response:
+            response.raise_for_status()
+        self.data["pins"].pop(controller["mac"], None)
+        if pin:
+            self.data["pins"][controller["mac"]] = pin
+        self.save()
 
     # --- Keys ----------------------------------------------------------------------------------
 
@@ -735,6 +804,7 @@ class Firmware:
             del public["ap_password"]
             public["wifi"] = {"ssid": device["wifi"]["ssid"]}
             public["controller"] = controller
+            public["has_pin"] = device["mac"] in self.data["pins"]
             saved = self.sync.store.index(device_id)
             public["configuration"] = {
                 "saved": saved and saved["saved"], "asked": self.sync.asked.get(device_id, 0), **self.sync.status.get(device["mac"], {}),
@@ -1639,6 +1709,18 @@ async def change(request: web.Request) -> web.Response:
             firmware.backup_path(device_id).unlink()
         elif action == "cancel" and device_id:
             await firmware.cancel(device_id)
+        elif action == "espnow" and device_id:
+            controller = next((c for c in await firmware.controllers() if c["id"] == device_id and c["ours"]), None)
+            if not controller:
+                raise Invalid("The controller is not responding.")
+            change = {"espnow": body.get("on") is True}
+            if link := body.get("link"):
+                if not re.fullmatch(r"[0-9a-fA-F]{12}", str(link)):
+                    raise Invalid("Unexpected request.")
+                change["linked_remote"] = [link]
+            await firmware.unlock(controller["host"], controller["mac"], str(body.get("pin") or ""))
+            await firmware.configure(controller["host"], {"nw": change})
+            await firmware.restart(controller["host"])
         elif device_id is not None and device_id not in devices:
             raise Invalid("This device no longer exists.")
         elif action == "wifi" and device_id is None:
@@ -1646,6 +1728,18 @@ async def change(request: web.Request) -> web.Response:
             defaults = {"power": clean_power(body.get("power")), "dns": dns if body.get("dns") else ""}
             firmware.data["wifi"] = clean_wifi(body, firmware.data["wifi"])
             firmware.data["defaults"] = defaults
+        elif action == "time" and device_id is None:
+            firmware.data["common"]["time"] = clean_time(body)
+            await firmware.share()
+        elif action == "ui" and device_id is None:
+            look = str(body.get("look"))
+            if not isinstance(json.loads(look), dict):
+                raise Invalid("Unexpected request.")
+            look_file("look.json").parent.mkdir(exist_ok=True)
+            look_file("look.json").write_text(look)
+            if "simple" in body:
+                firmware.data["common"]["simple"] = body["simple"] is True
+                await firmware.share()
         elif action == "home" and device_id is None:
             address = text(body, "address", "Address", 1, 64).strip().lower()
             if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?", address):
@@ -1668,6 +1762,13 @@ async def change(request: web.Request) -> web.Response:
                 raise Invalid("Another device already has this static IP.")
             if device_id and body.get("usb") is not True:
                 try:
+                    if (pin := body.get("new_pin")) is not None:
+                        controller = next((c for c in await firmware.controllers() if c["mac"] == device["mac"] and c["ours"]), None)
+                        if not controller:
+                            raise Invalid("The controller must be on to change its PIN.")
+                        await firmware.unlock(controller["host"], device["mac"], str(body.get("pin") or ""))
+                        await firmware.set_pin(controller, str(pin))
+                        body["pin"] = ""  # it is open now, and the old one is no longer right
                     await firmware.apply(devices[device_id], device, str(body.get("pin") or ""))
                 except PinNeeded:
                     raise
@@ -1714,6 +1815,38 @@ def firmware_running(firmware: Firmware) -> Job | None:
     return next((job for job in firmware.jobs if job.state == "running"), None)
 
 
+async def put_look(request: web.Request) -> web.Response:
+    """A file from WLED's User Interface page, for all controllers with Better WLED."""
+    content = await request.read()
+    if len(content) > 1024**2:
+        return web.json_response({"error": "The file is too large. It can be up to 1 MB."}, status=400)
+    file = look_file(request.match_info["name"])
+    file.parent.mkdir(exist_ok=True)
+    file.write_bytes(content)
+    return web.json_response({})
+
+
+LOOK_JS = """(() => {
+  const own = window.localStorage, address = document.currentScript.src.replace(/look\\.js.*/, "ui");
+  let look = %s;
+  const save = () => fetch(address, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ look }) }).catch(() => {});
+  Object.defineProperty(window, "localStorage", { configurable: true, value: {
+    getItem: (name) => name === "wledUiCfg" ? look : own.getItem(name),
+    // WLED writes it at every start, and when someone changes it there, such as to light mode.
+    setItem: (name, value) => { if (name !== "wledUiCfg") own.setItem(name, value); else if (value !== look) { look = value; save(); } },
+    removeItem: (name) => own.removeItem(name),
+  } });
+})();"""
+
+
+async def get_look(request: web.Request) -> web.Response:
+    """Runs before WLED's interface, which reads its look from the browser's storage. The one kept here wins."""
+    script = ""
+    if (file := look_file("look.json")).exists():
+        script = LOOK_JS % json.dumps(file.read_text()).replace("<", "\\u003c")
+    return web.Response(text=script, content_type="application/javascript", headers={"Cache-Control": "no-cache"})
+
+
 async def get_file(request: web.Request) -> web.StreamResponse:
     firmware: Firmware = request.app["firmware"]
     device_id, name = request.match_info["id"], request.match_info["file"]
@@ -1752,4 +1885,6 @@ def setup(app: web.Application, refresh_devices) -> None:
     app.router.add_get(r"/firmware/files/{id:\w+}/{file:factory\.bin|firmware\.bin}", get_file)
     app.router.add_post(r"/firmware/{action:[\w-]+}", change)
     app.router.add_post(r"/firmware/{action:\w+}/{id:[\w-]+}", change)
+    app.router.add_get("/firmware/look.js", get_look)
+    app.router.add_post(r"/firmware/look/{name:skin\.css|holidays\.json}", put_look)
     app.router.add_static("/firmware/usb", HERE / "usb")

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.10.0
+
+For controllers with Better WLED only; the regular WLED keeps its own pages:
+
+- Settings that are the same everywhere have their own part of the Config menu, **Better WLED**: User Interface
+  and Time. They are kept in Home Assistant and apply to all controllers and all browsers
+- WiFi & Network is view-only, with a link to change it in the app
+- Gone: the Nodes button and instance list, MQTT, Alexa, Philips Hue and the Security & Updates page.
+  Syncing controllers over UDP stays
+- The settings PIN is set under **Edit** on the Firmware page
+- ESP-NOW only shows on firmware built with it
+- Fixed: changing a device's name or network in 1.9.0 could reset its gamma correction and linked remotes
+
 ## 1.9.0
 
 - Much faster installs: the firmware for every board is ready-made on GitHub. The app downloads it and adds

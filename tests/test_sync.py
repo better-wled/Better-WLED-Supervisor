@@ -225,6 +225,31 @@ class SyncTest(test_firmware.Base):
             await self.client.post(f"{base}/json/state", json={"on": True})
             changed.assert_not_called()
 
+    async def test_settings_for_all(self):
+        self.ours(started="home", revision="0" * 64)
+        self.wled.config["if"] = {"ntp": {"tz": 0, "lt": 0, "host": "old"}, "sync": {"port0": 21324}}
+        self.wled.pin, self.wled.locked = "1234", True
+        app = self.client.app["firmware"]
+        app.data["pins"][self.wled.info["mac"]] = "1234"
+        time = {"en": True, "host": "pool.ntp.org", "tz": 2, "offset": 0, "ampm": False, "lt": 52.12, "ln": -4}
+        self.assertEqual((await self.client.post("/firmware/time", json=time)).status, 200)
+        await self.until(lambda: self.wled.config["if"]["ntp"].get("tz") == 2)
+        self.assertEqual(self.wled.config["if"]["sync"], {"port0": 21324})
+        await self.until(lambda: self.sync.store.index("one"))
+        await self.until(lambda: self.wled.revision == self.sync.store.index("one")["revision"])
+        self.assertTrue(self.wled.locked)
+        saved = self.sync.store.index("one")["files"]["cfg.json"]["sha"]
+        self.assertEqual(json.loads(self.sync.store.file("one", saved))["if"]["ntp"]["tz"], 2)
+        # One that was off, or was changed elsewhere, gets it at the regular check. Rounding is no change.
+        posts = lambda: sum(path == "POST /json/cfg" for path, _, _ in self.wled.requests)  # noqa: E731
+        self.wled.config["if"]["ntp"]["lt"] = 52.12000275
+        before = posts()
+        await self.sync.check()
+        self.assertEqual(posts(), before)
+        self.wled.config["if"]["ntp"]["tz"] = 7
+        await self.sync.check()
+        self.assertEqual((posts(), self.wled.config["if"]["ntp"]["tz"]), (before + 1, 2))
+
     async def test_pin(self):
         [controller] = await self.client.app["firmware"].controllers()
         host = controller["host"]

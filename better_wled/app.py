@@ -6,6 +6,7 @@
 /d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/ or an own build,
                   and everything else (JSON API, settings, WebSocket) from the controller
 /better.js        added to WLED's main page: the list of controllers and firmware offers
+/settings.js      added to WLED's settings pages for controllers with Better WLED
 """
 
 import asyncio
@@ -73,12 +74,17 @@ REWRITES = [
 # presets and palettes apart; the look of the interface stays shared.
 STORAGE_SHIM = """<script>(()=>{const s=window.localStorage,shared=["wledUiCfg","pcm","better-wled/selected"],
 k=n=>shared.includes(n)?n:"better-wled/%s/"+n;
-Object.defineProperty(window,"localStorage",{value:{getItem:n=>s.getItem(k(n)),
+Object.defineProperty(window,"localStorage",{configurable:true,value:{getItem:n=>s.getItem(k(n)),
 setItem:(n,v)=>s.setItem(k(n),v),removeItem:n=>s.removeItem(k(n))}})})()</script>"""
 
 
 BETTER_JS = (HERE / "better.js").read_text()
 BETTER_VERSION = hashlib.sha256(BETTER_JS.encode()).hexdigest()[:8]
+SETTINGS_JS = (HERE / "settings.js").read_text()
+SETTINGS_VERSION = hashlib.sha256(SETTINGS_JS.encode()).hexdigest()[:8]
+# Controllers with Better WLED are switched with the list in the toolbar, so WLED's own list of them goes.
+WITHOUT_NODES = "<style>#buttonNodes,#nodes,#info button[onclick^=toggleNodes]{display:none!important}" \
+                "#namelabel{pointer-events:none}</style>"
 
 
 def better_script(root: str, device_id: str = "") -> str:
@@ -88,11 +94,25 @@ def better_script(root: str, device_id: str = "") -> str:
     )
 
 
-def rewrite(text: str, base: str, device_id: str, is_html: bool, main: bool = False) -> str:
+def for_better_wled(root: str, device_id: str, file: str) -> str:
+    """Added to the pages of controllers with Better WLED only: the shared look, and fewer settings."""
+    added = f'<script src="{root}/firmware/look.js"></script>'
+    if file == "index.htm":
+        added += WITHOUT_NODES
+    elif file.startswith("settings"):
+        page = file.removeprefix("settings_").removesuffix(".htm")
+        added += (f'<script src="{root}/settings.js?{SETTINGS_VERSION}" data-root="{root}" data-id="{device_id}" '
+                  f'data-page="{page}"></script>')
+    return added
+
+
+def rewrite(text: str, base: str, device_id: str, is_html: bool, main: bool = False, ours: str = "") -> str:
     for pattern, replacement in REWRITES:
         text = pattern.sub(replacement.replace("{base}", base), text)
     if is_html:
         added = STORAGE_SHIM % device_id
+        if ours:  # the name of the file
+            added += for_better_wled(base.removesuffix(f"/d/{device_id}"), device_id, ours)
         if main:
             added += better_script(base.removesuffix(f"/d/{device_id}"), device_id)
         text = re.sub(r"<head[^>]*>", lambda m: m[0] + added, text, count=1, flags=re.I)
@@ -100,10 +120,10 @@ def rewrite(text: str, base: str, device_id: str, is_html: bool, main: bool = Fa
 
 
 @functools.lru_cache(maxsize=1024)
-def bundled(folder: pathlib.Path, file: str, base: str, device_id: str) -> tuple[str, str]:
+def bundled(folder: pathlib.Path, file: str, base: str, device_id: str, ours: bool) -> tuple[str, str]:
     """A page of the bundled interface, and its ETag."""
     text = rewrite((folder / file).read_text(), base, device_id, file.endswith(".htm"),
-                   file == "index.htm")
+                   file == "index.htm", file if ours else "")
     return text, hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -218,7 +238,7 @@ async def show_index(request: web.Request) -> web.Response:
 
 async def show_script(request: web.Request) -> web.Response:
     return web.Response(
-        text=BETTER_JS,
+        text=SETTINGS_JS if request.path.endswith("settings.js") else BETTER_JS,
         content_type="application/javascript",
         headers={"Cache-Control": "max-age=31536000, immutable"},
     )
@@ -245,6 +265,8 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
         # /edit is a page without a query, and WLED's file API with one.
         if path in PAGES and not (path == "edit" and request.query):
             version = await device.version(app["http"])
+            if path == "settings/sec" and device.ours and request.method == "GET":
+                raise web.HTTPSeeOther(f"{base}/settings")  # all of it is done by this app
             folder = firmware.ui_folder(version)
             if folder and (folder / PAGES[path]).is_file():
                 if request.method == "GET":
@@ -261,6 +283,10 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
                     "This app does not have the interface for that version yet. Update the app in "
                     "Home Assistant, or build firmware for this controller here.",
                 )
+        if path in firmware.LOOK_FILES and request.method == "GET":
+            await device.version(app["http"])
+            if device.ours and (file := firmware.look_file(path)).exists():
+                return web.FileResponse(file, headers={"Cache-Control": "no-cache"})
         if path == "update" and request.method == "GET":
             await device.version(app["http"])
             if device.ours:
@@ -284,7 +310,7 @@ async def serve_page(
                 if path == "edit":
                     return problem(request, 401, "Settings are locked", "Enter the PIN in Config first.")
                 file, status = "pin.htm", 401
-    text, etag = bundled(folder, file, base, device.id)
+    text, etag = bundled(folder, file, base, device.id, device.ours)
     response = web.Response(
         status=status, text=text, content_type=CONTENT_TYPES[pathlib.Path(file).suffix]
     )
@@ -402,6 +428,7 @@ def create_app() -> web.Application:
     app.router.add_get("/", show_index)
     app.router.add_get("/devices", list_devices)
     app.router.add_get("/better.js", show_script)
+    app.router.add_get("/settings.js", show_script)
     firmware.setup(app, refresh_devices)
     app.router.add_route("*", "/d/{id}/{path:.*}", handle_device)
     return app

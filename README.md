@@ -73,6 +73,8 @@ the firmware files you download from it, so do not share those files.
 - Only Home Assistant can connect to the app, so it uses Home Assistant's login. The exception is port
   8098, which hands out signed configurations to controllers and nothing else (`better_wled/sync.py`,
   `better_wled/trust/better_sync.cpp`). Controllers themselves can still be reached by anyone on your network, as before.
+- Controllers with Better WLED get fewer settings (`better_wled/settings.js`). Fields are hidden, never removed,
+  because WLED reads a missing field as off.
 - Presets and palettes are cached separately for each controller. Interface preferences, such as
   the theme, are shared.
 

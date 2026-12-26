@@ -65,6 +65,15 @@ def shared_settings(settings: dict) -> bytes:
     return dumps(kept)
 
 
+def differs(now: object, wanted: object) -> bool:
+    """Whether settings lack a wanted part. Controllers round numbers."""
+    if isinstance(wanted, dict):
+        return any(differs(now.get(key) if isinstance(now, dict) else None, value) for key, value in wanted.items())
+    if isinstance(wanted, float) and isinstance(now, (int, float)):
+        return abs(now - wanted) > 0.011
+    return now != wanted
+
+
 def outputs(settings: bytes) -> list:
     return ((loads(settings).get("hw") or {}).get("led") or {}).get("ins") or []
 
@@ -230,8 +239,11 @@ class Sync:
             return await self.read_files(host, files)
         finally:
             if opened:  # or regular checks would leave it open for everyone
-                async with session.get(f"http://{host}/settings/lock"):
-                    pass
+                await self.lock_again(host)
+
+    async def lock_again(self, host: str) -> None:
+        async with self.app["http"].get(f"http://{host}/settings/lock"):
+            pass
 
     async def read_files(self, host: str, files: dict[str, bytes]) -> dict[str, bytes]:
         session = self.app["http"]
@@ -263,6 +275,15 @@ class Sync:
             ):
                 return False  # a new board for this device, or an erased one
             files = await self.read(host)
+            common = self.firmware.common()
+            if answer and differs(loads(files["cfg.json"]), common):
+                opened = await self.firmware.unlock(host, mac)
+                try:
+                    await self.firmware.configure(host, common)
+                finally:
+                    if opened:
+                        await self.lock_again(host)
+                files = await self.read(host)
             if answer and index and not answer.get("revision") and not outputs(files["cfg.json"]):
                 about = index["files"].get("cfg.json")
                 if about and outputs(self.store.file(device_id, about["sha"])):

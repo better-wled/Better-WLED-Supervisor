@@ -58,6 +58,20 @@ If both are available, you can update both, or only Better WLED. A new WLED vers
 latest Better WLED. The Better WLED version is the version of the app that last changed the firmware, so it can
 be lower than the version of the app itself.
 
+## Settings of controllers with Better WLED
+
+Under **Config**, these controllers have fewer settings, because Home Assistant does the rest:
+
+- **WiFi & Network** is view-only. Change it under **Edit** on the Firmware page.
+- **Better WLED > User Interface** and **Time** (time server, time zone and location) are the same for all
+  controllers. Save them once; a controller that is off gets them within 15 minutes after it is back.
+- **Clock & Macros** has what differs per controller: clock overlay, countdown, buttons and schedules.
+- **Sync Interfaces** keeps syncing over UDP. MQTT, Alexa and Philips Hue are gone.
+- **Settings PIN:** set it under **Edit > Advanced** on the Firmware page. Without one, anyone on your network
+  can change a controller's settings directly.
+
+Controllers with the regular WLED show all of WLED's own settings.
+
 ## Where the configuration is kept
 
 Home Assistant keeps the configuration of every controller with firmware from this app: LEDs, pins,
@@ -127,7 +141,7 @@ A controller learns about a changed key when you next update it, so update your 
 changing keys. WLED's own update page no longer works on them; use this app.
 
 The signature protects the firmware, not the lights or WLED's settings; for the settings, set a PIN under
-**Config > Security & Updates**. It also does not encrypt: firmware contains your Wi-Fi password and
+**Edit > Advanced** on the Firmware page. It also does not encrypt: firmware contains your Wi-Fi password and
 travels over your network readable, as with regular WLED. USB always works, so whoever holds a
 controller can replace its firmware.
 
