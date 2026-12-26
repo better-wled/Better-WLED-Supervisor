@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.12.0
+
+- After a change of the global options, this Home Assistant's address or the keys, the app offers to reflash
+  all controllers that need it. It does them one after another, and stops if one does not come back
+- **Global options** are at the top of the Firmware page
+- Changing the global DNS server also changes it for devices that used the earlier one
+- Fixed: changing only the WiFi of a device could reset a fixed IP address that was set in WLED itself
+
 ## 1.11.0
 
 - New devices appear in the dropdown by themselves: when one connects, the app finds its IP address, and also

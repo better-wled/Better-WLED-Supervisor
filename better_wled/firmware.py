@@ -87,6 +87,7 @@ TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NOT_NOW = 24 * 3600  # how long "Not now" lasts
 HOST = re.compile(r"[\w.-]+(:\d+)?")
 LOCATE_WAITS = (4, 6, 10, 20, 40, 60)  # seconds; a controller asks for its configuration before it can answer itself
+CONNECT_WITHIN = 150  # seconds, after a change of the WiFi
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
 
 POWERS = (78, 76, 74, 68, 60, 52, 44, 34, 28, 20, 8)  # as in WLED's WiFi settings, in quarters of a dBm
@@ -100,6 +101,10 @@ class Invalid(Exception):
 
 class Failed(Exception):
     """A build or update did not work; the text is shown to the user."""
+
+
+class Lost(Failed):
+    """A controller did not come back. Others must not get the same treatment."""
 
 
 class LowMemory(Failed):
@@ -377,6 +382,7 @@ class Job:
     action: str  # build, update, backup, restore
     backup: str = ""  # the one to restore
     keep: bool = False  # update only Better WLED, and stay on the controller's WLED version
+    batch: bool = False  # one of several that stop when a controller does not come back
     state: str = "waiting"  # waiting, running, done, failed, cancelled
     step: str = "Waiting for the job before it"
     log: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=400))
@@ -401,7 +407,7 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
-                     "added": [], "hidden": [], "address": "", "detected": ""}
+                     "added": [], "hidden": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
@@ -793,11 +799,14 @@ class Firmware:
         if (power := device["power"]) != old.get("power", 0):
             change["wifi"] = {"txpwr": power or self.data["defaults"]["power"] or POWERS[0]}
         network = ("ip", "gateway", "subnet")
-        if any(device[key] != old.get(key, "") for key in network) or device["wifi"] != old["wifi"]:
-            parts = {key: [int(part) for part in (device[key] or "0.0.0.0").split(".")] for key in network}
+        moved = any(device[key] != old.get(key, "") for key in network)
+        if moved or device["wifi"] != old["wifi"]:
             wifi = self.wifi(device)
-            change["nw"] = {"ins": [{"ssid": wifi["ssid"], "psk": wifi["password"], "ip": parts["ip"],
-                                     "gw": parts["gateway"], "sn": parts["subnet"] if device["ip"] else [255, 255, 255, 0]}]}
+            change["nw"] = {"ins": [{"ssid": wifi["ssid"], "psk": wifi["password"]}]}
+            if moved:
+                parts = {key: [int(part) for part in (device[key] or "0.0.0.0").split(".")] for key in network}
+                change["nw"]["ins"][0].update(
+                    ip=parts["ip"], gw=parts["gateway"], sn=parts["subnet"] if device["ip"] else [255, 255, 255, 0])
         if device["dns"] and device["dns"] != old.get("dns", ""):
             change.setdefault("nw", {})["dns"] = [int(part) for part in device["dns"].split(".")]
         if not change:
@@ -818,6 +827,10 @@ class Firmware:
             change = {**change, "light": {"gc": gamma, **change.get("light", {})}}
         if remotes := (now.get("nw") or {}).get("linked_remote"):
             change = {**change, "nw": {"linked_remote": remotes, **change.get("nw", {})}}
+        if networks := change.get("nw", {}).get("ins"):
+            address = {key: value for key, value in ((now.get("nw") or {}).get("ins") or [{}])[0].items()
+                       if key in ("ip", "gw", "sn")}
+            change = {**change, "nw": {**change["nw"], "ins": [{**address, **network} for network in networks]}}
         async with session.post(
             f"http://{host}/json/cfg", data=sync.dumps(change), headers={"Content-Type": "application/json"}
         ) as response:
@@ -828,6 +841,91 @@ class Firmware:
         async with self.app["http"].post(f"http://{host}/json/state", json={"rb": True}) as response:
             response.raise_for_status()
         self.sync.changed(host)
+
+    # --- Global options that controllers do not have yet ------------------------------------------
+
+    def mark(self, kind: str, concerns=lambda device: True) -> None:
+        """Remember which controllers need a changed option: wifi, power, dns, home or keys."""
+        for device_id, device in self.data["devices"].items():
+            if device["mac"] and concerns(device):
+                kinds = self.data["unsent"].get(device_id, {}).get("kinds", [])
+                self.data["unsent"][device_id] = {"kinds": sorted({*kinds, kind}), "at": time.time()}
+
+    def set_global(self, body: dict) -> None:
+        old, before = self.data["wifi"], self.data["defaults"]
+        dns = clean_network({"ip": "10.0.0.2", "gateway": "10.0.0.1", "dns": body.get("dns")})["dns"]
+        defaults = {"power": clean_power(body.get("power")), "dns": dns if body.get("dns") else ""}
+        self.data["wifi"], self.data["defaults"] = clean_wifi(body, old), defaults
+        if old["ssid"] and self.data["wifi"] != old:
+            self.mark("wifi", lambda device: not device["wifi"]["ssid"])
+        if defaults["power"] != before["power"]:
+            self.mark("power", lambda device: not device.get("power"))
+        if defaults["dns"] and before["dns"] and defaults["dns"] != before["dns"]:
+            same = [d for d in self.data["devices"].values() if d.get("ip") and d.get("dns") == before["dns"]]
+            for device in same:
+                device["dns"] = defaults["dns"]
+            self.mark("dns", lambda device: device in same)
+
+    async def reflash(self) -> str:
+        """Install the changed options on every controller that needs them, one after another."""
+        there = {c["mac"] for c in await self.controllers() if c["ours"]}
+        ready = [i for i in self.data["unsent"] if i in self.data["devices"] and self.data["devices"][i]["mac"] in there]
+        if not ready:
+            raise Invalid("None of these controllers is responding.")
+        if not self.data["wifi"]["password"] and any("wifi" in self.data["unsent"][i]["kinds"] for i in ready):
+            raise Invalid("WLED cannot change to a WiFi without a password over the network. Install these over USB.")
+        started, problem = 0, None
+        for device_id in sorted(ready, key=lambda i: self.data["devices"][i]["name"].lower()):
+            try:
+                self.queue(device_id, "update", batch=True)
+                started += 1
+            except Invalid as err:
+                problem = err
+        if not started:
+            raise problem
+        return f"Reflashing {started} controller{'' if started == 1 else 's'}, one after another."
+
+    async def send_options(self, job: Job, host: str, kinds: list[str]) -> None:
+        """What a controller saved itself wins over what is in its firmware, so it needs the change as well."""
+        device, change = self.data["devices"][job.device], {}
+        if "wifi" in kinds and not device["wifi"]["ssid"]:
+            wifi = self.data["wifi"]
+            if not wifi["password"]:
+                raise Failed("WLED cannot change to a WiFi without a password over the network. Install it over USB.")
+            change["nw"] = {"ins": [{"ssid": wifi["ssid"], "psk": wifi["password"]}]}
+        if "power" in kinds and not device.get("power"):
+            change["wifi"] = {"txpwr": self.data["defaults"]["power"] or POWERS[0]}
+        if "dns" in kinds and device.get("dns"):
+            change.setdefault("nw", {})["dns"] = [int(part) for part in device["dns"].split(".")]
+        if not change:
+            return
+        job.step = "Sending the changed options"
+        try:
+            before = await self.info(host)
+            await self.unlock(host, device["mac"])
+            await self.configure(host, change)
+        except NETWORK_ERRORS as err:
+            raise Failed("The firmware is installed, but the controller did not take the changed options. Try again.") from err
+        started = time.monotonic()
+        with contextlib.suppress(*NETWORK_ERRORS):  # it may be changing to the other WiFi already
+            await self.restart(host)
+        job.step = "Waiting for the controller to connect again"
+        while time.monotonic() - started < CONNECT_WITHIN:
+            await asyncio.sleep(3)
+            for now in await self.controllers():  # maybe at another address
+                if now["mac"] == device["mac"]:
+                    with contextlib.suppress(*NETWORK_ERRORS):
+                        if self.is_restarted(await self.info(now["host"]), before, started):
+                            return
+        raise Lost("The controller did not come back with the changed options. Check the global WiFi name and "
+                   "password. If they were wrong, correct them and install this one over USB.")
+
+    @staticmethod
+    def is_restarted(after: dict, before: dict, started: float) -> bool:
+        """The time since its start only gets smaller by restarting."""
+        return after["ver"] != before["ver"] or after.get("uptime", 0) < before.get("uptime", 0) or (
+            after.get("uptime", 0) < time.monotonic() - started - 1
+        )
 
     def common(self) -> dict:
         """The settings that are the same on all controllers with Better WLED, once they were chosen."""
@@ -935,6 +1033,7 @@ class Firmware:
             del public["ap_password"]
             public["wifi"] = {"ssid": device["wifi"]["ssid"]}
             public["controller"] = controller
+            public["unsent"] = self.data["unsent"].get(device_id, {}).get("kinds", [])
             public["has_pin"] = device["mac"] in self.data["pins"]
             saved = self.sync.store.index(device_id)
             public["configuration"] = {
@@ -1006,18 +1105,19 @@ class Firmware:
         log.warning("%s: %s", job.name, job.step)
         return [job]
 
-    def add_job(self, key: str, name: str, action: str, backup: str = "", keep: bool = False) -> None:
+    def add_job(self, key: str, name: str, action: str, backup: str = "", keep: bool = False,
+                batch: bool = False) -> None:
         if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
             raise Invalid("Something is already being done for this device.")
         self.jobs = [job for job in self.jobs if job.device != key]
-        self.jobs.append(Job(key, name, action, backup, keep))
+        self.jobs.append(Job(key, name, action, backup, keep, batch))
         self.wake.set()
 
     def key(self, mac: str) -> str:
         """Jobs for a controller belong to its device, if it has one."""
         return next((i for i, d in self.data["devices"].items() if d["mac"] == mac), mac)
 
-    def queue(self, device_id: str, action: str, keep: bool = False) -> None:
+    def queue(self, device_id: str, action: str, keep: bool = False, batch: bool = False) -> None:
         device = self.data["devices"][device_id]
         if not self.wifi(device)["ssid"]:
             raise Invalid("Enter your Wi-Fi details first.")
@@ -1028,7 +1128,7 @@ class Firmware:
             raise Invalid("Enter the address of this Home Assistant first. Controllers get their configuration from it.")
         if not self.data["release"].get("tag"):
             raise Invalid("WLED's latest version is not known yet. Check your internet connection.")
-        self.add_job(device_id, device["name"], action, keep=keep)
+        self.add_job(device_id, device["name"], action, keep=keep, batch=batch)
 
     async def cancel(self, device_id: str) -> None:
         for job in self.jobs:
@@ -1062,6 +1162,11 @@ class Firmware:
                 job.state = "failed"
                 job.step = str(err) if isinstance(err, Failed) else f"Unexpected error: {type(err).__name__}: {err}"
                 log.warning("%s: %s", job.name, job.step, exc_info=None if isinstance(err, Failed) else err)
+                if job.batch and isinstance(err, Lost):
+                    for other in self.jobs:
+                        if other.batch and other.state == "waiting":
+                            other.state = "cancelled"
+                            other.step = f"Not started, because {job.name} did not come back. This one is unchanged."
             else:
                 job.state = "done"
             job.log.append(f"{job.state.capitalize()}: {job.step}")
@@ -1093,11 +1198,19 @@ class Firmware:
                 raise Failed(f"The configuration could not be read from the controller ({err or 'timed out'}), "
                              "so nothing was changed. Try again.") from err
         device = dict(self.data["devices"][job.device])
+        unsent = dict(self.data["unsent"].get(job.device, {}))
         image = self.image(job.device)
         if not image or image["fingerprint"] != self.fingerprint(job.device, device, tag):
             await self.prepare(job, device, tag)
         if job.action == "update":
             await self.install(job, device)
+            if unsent:
+                done = job.step
+                await self.send_options(job, (await self.find(job, device["mac"]))["host"], unsent["kinds"])
+                if self.data["unsent"].get(job.device) == unsent:  # not changed again meanwhile
+                    del self.data["unsent"][job.device]
+                    self.save()
+                job.step = done
         else:
             job.step = "Firmware is ready"
 
@@ -1476,12 +1589,9 @@ class Firmware:
                 after = await self.info(host)
             except NETWORK_ERRORS:
                 continue
-            # The time since its start only gets smaller by restarting.
-            if after["ver"] != before["ver"] or after.get("uptime", 0) < before.get("uptime", 0) or (
-                after.get("uptime", 0) < time.monotonic() - started - 1
-            ):
+            if self.is_restarted(after, before, started):
                 return after
-        raise Failed("The controller did not come back within 90 seconds. "
+        raise Lost("The controller did not come back within 90 seconds. "
                      "Check that it has power, or unplug it for a moment.")
 
     # --- Backups -------------------------------------------------------------------------------
@@ -1834,10 +1944,13 @@ async def change(request: web.Request) -> web.Response:
                 same = True
                 files = {str(name): base64.b64decode(content) for name, content in body["files"].items()}
             return web.json_response(firmware.take(files, same), headers={"Cache-Control": "no-store"})
-        if action == "import-key":
-            firmware.import_key(body)
-        elif action == "extra-key":
-            firmware.set_extra_key(body)
+        if action in ("import-key", "extra-key"):
+            before = firmware.data["keys"][0], firmware.data["extra_key"]
+            firmware.import_key(body) if action == "import-key" else firmware.set_extra_key(body)
+            if (firmware.data["keys"][0], firmware.data["extra_key"]) != before:
+                firmware.mark("keys")
+        elif action == "reflash" and device_id is None:
+            return web.json_response({"message": await firmware.reflash()})
         elif action in ("upgrade", "backup", "dismiss") and re.fullmatch(r"[0-9a-f]{12}", device_id or ""):
             mac = device_id
             if action != "dismiss":
@@ -1891,10 +2004,7 @@ async def change(request: web.Request) -> web.Response:
         elif device_id is not None and device_id not in devices:
             raise Invalid("This device no longer exists.")
         elif action == "wifi" and device_id is None:
-            dns = clean_network({"ip": "10.0.0.2", "gateway": "10.0.0.1", "dns": body.get("dns")})["dns"]
-            defaults = {"power": clean_power(body.get("power")), "dns": dns if body.get("dns") else ""}
-            firmware.data["wifi"] = clean_wifi(body, firmware.data["wifi"])
-            firmware.data["defaults"] = defaults
+            firmware.set_global(body)
         elif action == "time" and device_id is None:
             firmware.data["common"]["time"] = clean_time(body)
             await firmware.share()
@@ -1911,7 +2021,10 @@ async def change(request: web.Request) -> web.Response:
             address = text(body, "address", "Address", 1, 64).strip().lower()
             if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?", address):
                 raise Invalid("Address must be an IP address or a host name, without http:// or a port.")
+            before = firmware.sync.home()
             firmware.data["address"] = address
+            if firmware.sync.home() != before:
+                firmware.mark("home")
         elif action == "save":
             old = devices.get(device_id, {})
             taken = firmware.taken.get(str(body.get("take") or ""))
@@ -1953,6 +2066,7 @@ async def change(request: web.Request) -> web.Response:
                 j for j in firmware.jobs if j.device != device_id or j is firmware_running(firmware)
             ]
             del devices[device_id]
+            firmware.data["unsent"].pop(device_id, None)
             firmware.sync.store.delete(device_id)
             shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
         elif action in ("build", "update") and device_id:

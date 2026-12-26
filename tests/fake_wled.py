@@ -55,6 +55,8 @@ class FakeWLED:
         self.pin = ""
         self.security = {"SU"}
         self.scripts = {}  # what /settings/s.js fills in, by page
+        self.wifi_works = True  # whether it finds a WiFi it is told to use
+        self.gone = False
         self.locked = False
         self.update_locked = False
         self.other_network = False
@@ -67,6 +69,9 @@ class FakeWLED:
 
     async def handle(self, request: web.Request) -> web.StreamResponse:
         path = request.path
+        if self.gone:
+            request.transport.abort()
+            return web.Response()
         if path == "/ws":
             return await self.live(request)
         body = await request.read()
@@ -221,6 +226,7 @@ class FakeWLED:
             return {**now, **{k: merge(now.get(k) or {}, v) if isinstance(v, dict) else v for k, v in new.items()}}
 
         self.config = merge(self.config, change)
+        self.gone = not self.wifi_works and "ins" in change.get("nw", {})
         if "nw" in self.config:
             self.config["nw"]["linked_remote"] = (change.get("nw") or {}).get("linked_remote", [])
         if "light" in self.config:
@@ -230,6 +236,8 @@ class FakeWLED:
         if "pin" in change and self.pin:
             self.locked = change["pin"] != self.pin
         self.state.update({key: change[key] for key in ("on", "bri") if key in change})
+        if change.get("rb"):
+            self.info["uptime"] = 0
 
     async def live(self, request: web.Request) -> web.WebSocketResponse:
         socket = web.WebSocketResponse()

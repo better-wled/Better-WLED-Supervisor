@@ -23,8 +23,13 @@ USB needs Chrome or Edge on a computer, and Home Assistant opened with https. If
 start blank or copy from a WLED, choose **Install**, download the file and install it with
 [web.esphome.io](https://web.esphome.io).
 
-**Global options**, below your devices, are used by every device that has nothing else set: WiFi, WiFi power
+**Global options**, at the top of the Firmware page, are used by every device that has nothing else set: WiFi, WiFi power
 and the DNS server. If there are none yet, the WiFi of your first device becomes the global one.
+
+When you change them, the app offers to **reflash all** controllers that need it. That installs the latest
+firmware with the new options, one controller after another. For another WiFi, both networks must work until
+all are done. If a controller does not come back, the app leaves the others as they are; correct the WiFi
+and install that one over USB. Controllers that are off can be done later, with the same button.
 
 ### Build options
 

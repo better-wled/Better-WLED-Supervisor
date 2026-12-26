@@ -740,6 +740,99 @@ class FirmwareTest(Base):
         await self.post(f"save/{one}", {**change, "name": "Desk 5", "new_pin": ""})
         self.assertEqual((self.wled.pin, (await self.state())["devices"][0]["has_pin"]), ("", False))
 
+    async def two_controllers(self):
+        """Both run Better WLED and are in the list."""
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        self.enterContext(unittest.mock.patch.object(firmware, "CONNECT_WITHIN", 1))
+        self.other = FakeWLED("Shelf", "16.0.0")
+        self.other.info["mac"] = "112233445566"
+        server = TestServer(self.other.app())
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        better_wled.OPTIONS.write_text(json.dumps({"devices": [
+            {"name": name, "host": f"127.0.0.1:{s.port}"} for name, s in (("Desk", self.server), ("Shelf", server))]}))
+        await self.post("wifi", {**WIFI, "power": "44", "dns": "9.9.9.9"})
+        ids = []
+        app = self.client.app["firmware"]
+        for name, wled in (("Desk", self.wled), ("Shelf", self.other)):
+            wled.known_keys = [trust.load_private(k).public_key() for k in app.data["keys"]]
+            wled.info["uptime"] = 500
+            wled.config = {"hw": {"led": {"ins": []}}, "nw": {"ins": [
+                {"ssid": WIFI["ssid"], "pskl": 9, "ip": [10, 0, 0, 7], "gw": [10, 0, 0, 1], "sn": [255, 255, 0, 0]}]}}
+            ids.append(await self.post("save", device(name=name, mac=wled.info["mac"])))
+            await self.install(ids[-1])
+            self.assertEqual(wled.info["repo"].lower(), firmware.OWN_BUILD)
+        return app, *ids
+
+    async def reflash(self, status=200):
+        response = await self.client.post("/firmware/reflash", json={})
+        answer = await response.json()
+        self.assertEqual(response.status, status, answer)
+        return answer.get("message") or answer["error"]
+
+    async def unsent(self):
+        return [device["unsent"] for device in (await self.state())["devices"]]
+
+    async def test_reflash_all(self):
+        app, one, two = await self.two_controllers()
+        self.assertEqual(await self.unsent(), [[], []])
+        await self.reflash(status=400)
+        await self.post("wifi", {**WIFI, "power": "44", "dns": "9.9.9.9"})
+        self.assertEqual(await self.unsent(), [[], []])  # nothing changed
+        await self.post(f"save/{two}", device(name="Shelf", mac=self.other.info["mac"], power=8))
+        new = {"ssid": "New net", "password": "new password"}
+        await self.post("wifi", {**new, "power": "60", "dns": "9.9.9.9"})
+        self.assertEqual(await self.unsent(), [["power", "wifi"], ["wifi"]])  # one has its own power
+        self.assertIn("2 controllers", await self.reflash())
+        for device_id, wled in ((one, self.wled), (two, self.other)):
+            job = await self.finished(device_id)
+            self.assertEqual(job["state"], "done", job)
+            self.assertEqual(wled.config["nw"]["ins"], [
+                {"ssid": "New net", "psk": "new password", "ip": [10, 0, 0, 7], "gw": [10, 0, 0, 1], "sn": [255, 255, 0, 0]}])
+            self.assertIn(b"new password", self.settings_in(device_id)[0])
+        self.assertEqual((self.wled.config["wifi"]["txpwr"], self.other.config["wifi"]["txpwr"]), (60, 8))
+        self.assertEqual(await self.unsent(), [[], []])
+        # Without a password, WLED would keep the old one.
+        await self.post("wifi", {"ssid": "Open", "password": ""})
+        self.assertIn("without a password", await self.reflash(status=400))
+        # Other things that are in the firmware.
+        await self.post("home", {"address": "192.0.2.9"})
+        self.assertEqual(await self.unsent(), [["home", "power", "wifi"], ["home", "wifi"]])
+
+    async def test_reflash_stops(self):
+        app, one, two = await self.two_controllers()
+        await self.post("wifi", {"ssid": "Typo", "password": "wrong password", "power": "44", "dns": "9.9.9.9"})
+        self.wled.wifi_works = False
+        before = len(self.other.requests)
+        await self.reflash()
+        first, second = await self.finished(one), await self.finished(two)
+        self.assertEqual((first["state"], second["state"]), ("failed", "cancelled"))
+        self.assertIn("did not come back", first["step"])
+        self.assertIn("This one is unchanged", second["step"])
+        self.assertFalse(any(r[0].startswith("POST") for r in self.other.requests[before:]))
+        self.assertEqual(await self.unsent(), [["wifi"], ["wifi"]])
+        # Corrected: only the one that answers. The other is done over USB, and then asks without a configuration.
+        await self.post("wifi", {**WIFI, "power": "44", "dns": "9.9.9.9"})
+        self.assertIn("1 controller,", await self.reflash())
+        self.assertEqual((await self.finished(two))["state"], "done")
+        self.assertEqual(await self.unsent(), [["wifi"], []])
+        async with self.client.session.get(
+            f"http://127.0.0.1:{app.sync.listening}/sync/{one}",
+            params={"mac": self.wled.info["mac"], "nonce": "0" * 32, "have": "", "keys": trust.key_id(self.wled.known_keys[0])},
+        ) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual(await self.unsent(), [[], []])
+
+    async def test_global_dns(self):
+        app, one, two = await self.two_controllers()
+        fixed = {"ip": "10.0.0.7", "gateway": "10.0.0.1"}
+        await self.post(f"save/{one}", device(name="Desk", mac=self.wled.info["mac"], dns="9.9.9.9", **fixed))
+        await self.post("wifi", {**WIFI, "power": "44", "dns": "1.1.1.1"})
+        self.assertEqual(await self.unsent(), [["dns"], []])
+        await self.reflash()
+        self.assertEqual((await self.finished(one))["state"], "done")
+        self.assertEqual(self.wled.config["nw"]["dns"], [1, 1, 1, 1])
+
     async def test_look_for_all(self):
         answer = await self.client.get("/firmware/look.js")
         self.assertEqual(await answer.text(), "")  # until it is saved once, each browser has its own

@@ -24,7 +24,7 @@
 		dialog { box-sizing: border-box; max-width: 500px; padding: 25px; border: 0; border-radius: 10px; background: #111; color: #fff; box-shadow: 0 4px 6px rgba(0,0,0,.3); }
 		dialog::backdrop { background: rgba(0,0,0,.7); }
 		dialog h2 { margin-top: 0; }
-		#dropdown { scroll-margin-top: 84px; }
+		#dropdown, #devices { scroll-margin-top: 84px; }
 		progress { width: 100%; accent-color: #28f; }
 	</style>
 </head>
@@ -34,6 +34,18 @@
 <p id="message" role="status">Loading...</p>
 
 <div id="list" hidden>
+	<form id="wifi" class="sec" autocomplete="off">
+		<h3>Global options</h3>
+		<i>For every device that has nothing else set. Stored only in Home Assistant and in the firmware of your own devices.</i><br>
+		<label>WiFi name (SSID): <input type="text" name="ssid" maxlength="32" required></label><br>
+		<label>WiFi password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
+		<i id="wifi-set"></i><br>
+		<label>WiFi power: <select name="power"></select></label><br>
+		<label>DNS server for fixed addresses: <input type="text" name="dns" maxlength="15" placeholder="8.8.8.8" spellcheck="false"></label><br>
+		<div class="err" role="alert"></div>
+		<button type="submit">Save</button>
+		<div id="outdated" hidden><p class="warn"></p><button type="button">Reflash all</button></div>
+	</form>
 	<div class="sec">
 		<span id="release"></span><br>
 		<button type="button" id="add">+ New Device</button><button type="button" id="check">Check for updates</button>
@@ -54,17 +66,6 @@
 		<i>Copies of settings and presets, saved before every update. The last five of each controller are kept. Passwords are not included.</i>
 		<div id="backups"></div>
 	</div>
-	<form id="wifi" class="sec" autocomplete="off">
-		<h3>Global options</h3>
-		<i>For every device that has nothing else set. Stored only in Home Assistant and in the firmware of your own devices.</i><br>
-		<label>WiFi name (SSID): <input type="text" name="ssid" maxlength="32" required></label><br>
-		<label>WiFi password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
-		<i id="wifi-set"></i><br>
-		<label>WiFi power: <select name="power"></select></label><br>
-		<label>DNS server for fixed addresses: <input type="text" name="dns" maxlength="15" placeholder="8.8.8.8" spellcheck="false"></label><br>
-		<div class="err" role="alert"></div>
-		<button type="submit">Save</button>
-	</form>
 	<form id="home" class="sec" autocomplete="off">
 		<h3>Configuration</h3>
 		<i>LEDs, presets and all other settings are kept in Home Assistant. A controller gets them when it starts, before it uses any pin. If it cannot reach Home Assistant for a minute, it uses its own copy.</i><br>
@@ -169,6 +170,16 @@
 		<div class="err" role="alert"></div>
 		<button type="submit" id="key-submit"></button><button type="button" id="key-close">Cancel</button>
 	</form>
+</dialog>
+
+<dialog id="reflash" aria-labelledby="reflash-title">
+	<h2 id="reflash-title">Reflash all controllers?</h2>
+	<p id="reflash-text"></p>
+	<p id="reflash-wifi" class="warn">The new WiFi must be working already, and the old one too until all are done.</p>
+	<p><i>One after another, over WiFi. If one does not come back, the others are left as they are.</i></p>
+	<p id="reflash-off"></p>
+	<div class="err" role="alert"></div>
+	<button type="button" id="reflash-start">Reflash all</button><button type="button" id="reflash-close">Not now</button>
 </dialog>
 
 <dialog id="pin-dialog" aria-labelledby="pin-title">
@@ -297,6 +308,7 @@ function draw() {
   const focused = document.activeElement?.dataset?.key;
   const rows = [...devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)), ...state.controllers.map(found)];
   $("devices").replaceChildren(...(rows.length ? rows : [el("div", { className: "sec", textContent: "No devices yet." })]));
+  drawOutdated();
   drawDropdown();
   drawBackups();
   drawKeys();
@@ -576,7 +588,43 @@ wifi.onsubmit = async (event) => {
   delete wifi.dataset.dirty;
   wifi.password.value = "";
   await load();
-  showToast("Global options saved.");
+  if (!offerReflash()) showToast("Global options saved.");
+};
+
+/* --- Changed global options --- */
+const names = (devices) => devices.map((device) => device.name).join(", ");
+function outdated() {
+  const all = state.devices.filter((d) => d.unsent.length && !state.jobs.some((job) => job.device === d.id && busy(job)));
+  return { on: all.filter((d) => d.controller?.ours), off: all.filter((d) => !d.controller) };
+}
+function drawOutdated() {
+  const { on, off } = outdated();
+  $("outdated").hidden = !on.length && !off.length;
+  $("outdated").querySelector("p").textContent = `Still with the earlier options: ${names([...on, ...off])}.`;
+  $("outdated").querySelector("button").hidden = !on.length;
+}
+function offerReflash() {
+  const { on, off } = outdated();
+  if (!on.length) return false;
+  $("reflash-text").textContent = `These still have the earlier options: ${names(on)}. They get them with new firmware.`;
+  $("reflash-wifi").hidden = !on.some((d) => d.unsent.includes("wifi"));
+  $("reflash-off").textContent = off.length ? `Not responding, so not included: ${names(off)}.` : "";
+  $("reflash").querySelector("[role=alert]").textContent = "";
+  $("reflash").showModal();
+  return true;
+}
+$("outdated").querySelector("button").onclick = offerReflash;
+$("reflash-close").onclick = () => $("reflash").close();
+$("reflash-start").onclick = async () => {
+  $("reflash-start").disabled = true;
+  try {
+    const { message } = await send("reflash");
+    $("reflash").close();
+    await load();
+    showToast(message);
+    $("devices").scrollIntoView();
+  } catch (error) { $("reflash").querySelector("[role=alert]").textContent = error.message; }
+  finally { $("reflash-start").disabled = false; }
 };
 
 /* --- The dropdown --- */
@@ -634,7 +682,7 @@ home.onsubmit = async (event) => {
   try { await send("home", null, { address: home.address.value }); } catch (error) { alert.textContent = error.message; return; }
   delete home.dataset.dirty;
   await load();
-  showToast("Address saved. Update your controllers to use it.");
+  if (!offerReflash()) showToast("Address saved.");
 };
 
 /* --- Keys --- */
@@ -655,7 +703,7 @@ extra.onsubmit = async (event) => {
   try { await send("extra-key", null, { key: extra.key.value }); } catch (error) { alert.textContent = error.message; return; }
   delete extra.dataset.dirty;
   await load();
-  showToast(state.keys.extra ? "Extra key saved." : "Extra key removed.");
+  if (!offerReflash()) showToast(state.keys.extra ? "Extra key saved." : "Extra key removed.");
 };
 $("copy-key").onclick = async () => {
   const field = $("public-key");
@@ -697,7 +745,7 @@ keyForm.onsubmit = async (event) => {
     }
   } catch (error) { alert.textContent = error.message; return; }
   $("key-dialog").close();
-  if (keyAction === "import-key") { await load(); showToast("Key imported. Update your controllers once, so that they trust it."); }
+  if (keyAction === "import-key") { await load(); if (!offerReflash()) showToast("Key imported."); }
 };
 
 /* --- USB: runs in this browser, so the device is plugged into this computer --- */
