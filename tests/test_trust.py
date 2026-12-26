@@ -15,28 +15,34 @@ import trust  # noqa: E402
 MAC = "aabbccddeeff"
 
 
+def compile_device(tmp: pathlib.Path, keys, device_id="one") -> pathlib.Path:
+    """The code that goes into the firmware, as a program for this computer."""
+    code, stubs = ROOT / "better_wled/trust", ROOT / "tests/stubs"
+    (tmp / "better_keys.h").write_text(trust.header([key.public_key() for key in keys]))
+    (tmp / "better_home.h").write_text(
+        f'#define BETTER_ID "{device_id}"\n#define BETTER_HOST "127.0.0.1"\n#define BETTER_PORT atoi(getenv("PORT"))\n')
+    ecc = tmp / "src/dependencies/micro-ecc"
+    shutil.copytree(code / "micro-ecc", ecc, dirs_exist_ok=True)
+    shutil.copy(code / "better_trust.h", tmp)
+    subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", tmp / "ecc.o"], check=True)
+    subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}",
+                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", stubs / "main.cpp", tmp / "ecc.o",
+                    "-o", tmp / "device"], check=True)
+    return tmp / "device"
+
+
 @unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")
 class DeviceTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.own, cls.extra, cls.stranger = (trust.load_private(trust.create()) for _ in range(3))
-        (cls.tmp / "better_keys.h").write_text(
-            trust.header([cls.own.public_key(), cls.extra.public_key()])
-        )
-        ecc = cls.tmp / "src/dependencies/micro-ecc"
-        shutil.copytree(ROOT / "better_wled/trust/micro-ecc", ecc)
-        shutil.copy(ROOT / "better_wled/trust/better_trust.h", cls.tmp)
-        code, stubs = ROOT / "better_wled/trust/better_trust.cpp", ROOT / "tests/stubs"
-        subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", cls.tmp / "ecc.o"], check=True)
-        subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", f"-I{stubs}",
-                        f"-I{cls.tmp}", code, stubs / "main.cpp", cls.tmp / "ecc.o", "-o",
-                        cls.tmp / "device"], check=True)
+        compile_device(cls.tmp, [cls.own, cls.extra])
 
     def setUp(self):
         # Leaks are only from the stand-in for the hash.
         self.device = subprocess.Popen([self.tmp / "device"], stdin=subprocess.PIPE, text=True,
-                                       stdout=subprocess.PIPE, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+                                       stdout=subprocess.PIPE, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(self.tmp)})
 
     def tearDown(self):
         self.device.stdin.close()
@@ -65,6 +71,22 @@ class DeviceTest(unittest.TestCase):
                 self.assertIn("only accepts", self.update(signature, firmware))
                 self.challenge()
                 self.assertIn("not from a key", self.update(signature, firmware))
+
+    def test_revision(self):
+        fresh = "ab" * 32
+        def confirm(key, revision=fresh, purpose=trust.REVISION, sent=fresh):
+            signature = trust.sign(key, MAC, self.challenge()["challenge"], revision.encode(), purpose)
+            return self.ask(f"revision {signature} {sent}"), signature
+        self.assertEqual(confirm(self.stranger)[0], "403")
+        self.assertEqual(confirm(self.own, purpose=trust.UPDATE)[0], "403")
+        self.assertEqual(confirm(self.own, sent="cd" * 32)[0], "403")
+        self.assertEqual(confirm(self.own, "../x", sent="../x")[0], "403")
+        self.assertEqual(self.challenge()["revision"], "")
+        status, signature = confirm(self.own)
+        self.assertEqual(status, "204")
+        self.assertEqual(self.ask(f"revision {signature} {fresh}"), "409")
+        answer = self.challenge()
+        self.assertEqual((answer["revision"], answer["config"], answer["device"]), (fresh, "home", "one"))
 
     def test_refused(self):
         firmware = os.urandom(5000)

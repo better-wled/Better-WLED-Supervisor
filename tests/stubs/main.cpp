@@ -1,5 +1,7 @@
 // Lines on stdin: "challenge" prints the answer of /better/trust.
 // "update <signature or -> <firmware as hex> [wrong-order|other]" prints "accepted" or the refusal.
+// "revision <signature> <revision>" prints the status. "boot" starts the controller, and prints what it
+// started with, its revision and how long that took.
 #include <iostream>
 #include <sstream>
 #include "wled.h"
@@ -13,8 +15,20 @@ int main() {
     std::string what, signature, hex, how;
     words >> what >> signature >> hex >> how;
     AsyncWebServerRequest request, other;
-    if (what == "challenge") { server.handler(&request); std::cout << request.answer << std::endl; continue; }
-    if (signature != "-") request.signature.text.assign(signature.c_str());
+    if (what == "challenge") { server.handlers["/better/trust"](&request); std::cout << request.answer << std::endl; continue; }
+    if (what == "boot") {
+      const unsigned long started = millis();
+      betterSync();
+      std::cout << betterSyncState() << " " << (*betterSyncRevision() ? betterSyncRevision() : "-") << " " << millis() - started << std::endl;
+      continue;
+    }
+    if (signature != "-") request.parameters["signature"].text.assign(signature.c_str());
+    if (what == "revision") {
+      request.parameters["revision"].text.assign(hex.c_str());
+      server.handlers["/better/revision"](&request);
+      std::cout << request.answer << std::endl;
+      continue;
+    }
     std::string firmware;
     for (size_t i = 0; i < hex.size(); i += 2) firmware += (char)std::stoi(hex.substr(i, 2), nullptr, 16);
     const char* refusal = nullptr;

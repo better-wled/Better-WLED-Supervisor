@@ -16,8 +16,8 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
    Home Assistant opened with https. If that is not possible, download the file and install it with
    [web.esphome.io](https://web.esphome.io).
 5. Add the device to Home Assistant's WLED integration when it is discovered.
-6. Open it in this app and set up its LEDs under **Config > LED & Hardware**. Until then, it uses WLED's
-   default for the board.
+6. Open it in this app and set up its LEDs under **Config > LED & Hardware**. Until then, it uses no pins
+   at all.
 
 ## Update a controller
 
@@ -26,15 +26,45 @@ latest one. **Back up and install** saves a backup, builds the firmware and send
 The controller keeps its settings and presets, so changes to WiFi or IP settings in this app only
 apply to new or erased devices.
 
+## Where the configuration is kept
+
+Home Assistant keeps the configuration of every controller with firmware from this app: LEDs, pins,
+presets, schedules, palettes and all other settings. You change them in WLED as usual, and the app saves
+them a few seconds later. Changes made elsewhere are picked up within 15 minutes.
+
+When a controller starts, it first connects to the network and asks this app for its configuration. Until
+it has one, no LED output, button or relay is active. Then it starts straight away.
+
+- **Home Assistant cannot be reached:** after trying for a minute, the controller uses the copy it stored
+  last time. Until then its lights stay off and it does not respond. After a power cut, this can happen
+  while Home Assistant or your router is still starting.
+- **Home Assistant stops later:** the lights keep working, because a controller only asks when it starts.
+- **You replace a board:** install the same device's firmware on the new one, and it gets the old one's
+  configuration.
+- **Stays on the controller:** WiFi and IP settings, so that a mistake cannot cut it off, and passwords,
+  which WLED does not hand out. Enter an MQTT password again after replacing a board.
+
+### What your network needs
+
+Controllers reach this app at Home Assistant's address, on port 8098. That address is built into the
+firmware, so **give Home Assistant a fixed IP address**. If it changes, update your controllers once;
+until then they start a minute later, with their own copy. The app finds the address by itself. To use
+another one, enter it under **Configuration** on the page with your devices.
+
+If your controllers are on a separate VLAN, allow them to connect to Home Assistant on TCP port 8098.
+
+The port only hands out configurations, and only for devices in this app. They are signed, so a
+controller does not accept them from anything else, but they are not encrypted. They contain no passwords.
+
 ## What is in the firmware
 
 Only what a controller needs to get on your network: its name, network address (mDNS), WiFi, IP settings
-and hotspot password, and the public keys it trusts, plus any usermods and build options you add. LEDs, pins
-and everything else are WLED's own settings. The controller stores those itself and keeps them when it is updated; a backup contains them.
+and hotspot password, Home Assistant's address and the public keys it trusts, plus any usermods and build
+options you add. LEDs, pins and everything else come from Home Assistant.
 
 It leaves out WLED's web pages, because this app shows them. That saves about 105 KB
 on the controller. Lights, presets, schedules, buttons, Home Assistant's integration and other apps that
-use WLED's API work as before, also when this app is not running.
+use WLED's API work as before.
 
 If you open the controller's own address, you get one small page with on/off, WiFi setup and restart.
 Without Home Assistant, you cannot change effects or other settings in a browser. A new device that

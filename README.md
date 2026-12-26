@@ -39,10 +39,13 @@ Configuration tab.
 - **Small firmware:** WLED's web pages are left out, because this app shows them. That saves about 105 KB
   on the controller, which keeps one small page for WiFi setup.
 - **Your settings:** name, network address, WiFi, static IP, hotspot password, usermods and any other
-  WLED build option. LEDs and pins are not built in; set them in WLED itself. A controller that is already set up keeps its own settings when it is updated.
+  WLED build option. LEDs and pins are not built in; set them in WLED itself.
+- **Configuration in Home Assistant:** controllers get their LEDs, presets and other settings from Home
+  Assistant when they start, before they use any pin. Without it, they use their own copy after a minute.
 
 What you need:
 
+- A fixed IP address for Home Assistant, and port 8098 on it open to your controllers.
 - About 5 GB of free space. The compilers are downloaded on the first build.
 - For USB: Chrome or Edge on a computer, and Home Assistant opened with https. Otherwise, download the
   file from the app and install it with [web.esphome.io](https://web.esphome.io).
@@ -58,8 +61,9 @@ the firmware files it builds, so do not share those files.
 - Settings, lights and live updates go to the selected controller through its existing API.
 - When the app builds firmware, it takes WLED's pages out of the source for its own use and puts small
   stand-ins in their place (`better_wled/pages.py`).
-- Only Home Assistant can connect to the app, so it uses Home Assistant's login. Controllers
-  themselves can still be reached by anyone on your network, as before.
+- Only Home Assistant can connect to the app, so it uses Home Assistant's login. The exception is port
+  8098, which hands out signed configurations to controllers and nothing else (`better_wled/sync.py`,
+  `better_wled/trust/better_sync.cpp`). Controllers themselves can still be reached by anyone on your network, as before.
 - Presets and palettes are cached separately for each controller. Interface preferences, such as
   the theme, are shared.
 
@@ -69,7 +73,7 @@ app's version.
 ## Development
 
 ```bash
-pip install "aiohttp>=3.13,<4"
+pip install "aiohttp>=3.13,<4" "cryptography>=46,<51" "bcrypt>=5,<6"
 ```
 
 ```bash
@@ -78,6 +82,14 @@ python tests/test_app.py
 
 ```bash
 python tests/test_firmware.py
+```
+
+```bash
+python tests/test_trust.py
+```
+
+```bash
+python tests/test_sync.py
 ```
 
 ```bash

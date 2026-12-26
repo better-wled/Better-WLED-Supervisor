@@ -51,6 +51,14 @@
 		<div class="err" role="alert"></div>
 		<button type="submit">Save</button>
 	</form>
+	<form id="home" class="sec" autocomplete="off">
+		<h3>Configuration</h3>
+		<i>LEDs, presets and all other settings are kept in Home Assistant. A controller gets them when it starts, before it uses any pin. If it cannot reach Home Assistant for a minute, it uses its own copy.</i><br>
+		<label>Address of this Home Assistant: <input type="text" name="address" maxlength="64" spellcheck="false"></label><br>
+		<i id="home-info"></i>
+		<div class="err" role="alert"></div>
+		<button type="submit">Save</button>
+	</form>
 	<div class="sec">
 		<h3>Keys</h3>
 		<i>Like SSH keys: controllers only accept firmware signed by a key they trust. This Home Assistant's private key signs it, and the public key is built in. After changing a key, update your controllers once.</i><br>
@@ -95,7 +103,7 @@
 		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_DISABLE_ALEXA&#10;WLED_MAX_BUSSES=4"></textarea></label><br>
 		<i>One per line: NAME or NAME=VALUE.</i>
 	</div>
-	<p class="note"><i>LEDs, buttons and other hardware are not part of the firmware. Set them in WLED once the device is connected, under Config > LED & Hardware.<br>A controller keeps its own settings when it is updated. The network settings here apply to new or erased devices.</i></p>
+	<p class="note"><i>LEDs, buttons and other hardware are not part of the firmware, and no pin is used before you set them up. Do that in WLED once the device is connected, under Config > LED & Hardware.<br>A controller keeps its own settings when it is updated. The network settings here apply to new or erased devices.</i></p>
 	<div class="err" role="alert"></div>
 	<hr><button type="button" id="cancel-edit">Back</button><button type="submit">Save</button><button type="button" id="delete">Delete</button>
 </form>
@@ -209,6 +217,7 @@ function draw() {
   $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("div", { className: "sec", textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
   drawBackups();
   drawKeys();
+  drawHome();
   if (focused) document.querySelector(`[data-key="${focused}"]`)?.focus();
   $("wifi-set").textContent = state.wifi.set ? "A password is saved. Leave empty to keep it." : "";
   if (document.activeElement?.form !== wifi && !wifi.dataset.dirty) wifi.ssid.value = state.wifi.ssid;
@@ -234,6 +243,9 @@ function row(device, job, open) {
     buttons.push(button("Edit", () => openEdit(device)));
   }
   const parts = [el("h3", { textContent: device.name }), el("p", { textContent: `${board}. ${status}` })];
+  const { saved, config, home } = device.configuration;
+  if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));
+  else if (saved) parts.push(el("p", { textContent: `Configuration saved ${new Date(saved * 1000).toLocaleString()}.` }));
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
     parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
@@ -332,6 +344,27 @@ wifi.onsubmit = async (event) => {
   wifi.password.value = "";
   await load();
   showToast("WiFi saved.");
+};
+
+/* --- Configuration --- */
+const home = $("home");
+function drawHome() {
+  const { address, detected, port } = state.home;
+  $("home-info").textContent = !port ? "Port 8098 is turned off. Turn it on in this app's Configuration, or controllers cannot get theirs."
+    : detected ? `Found: ${detected}, port ${port}. Leave empty to use it. Give Home Assistant a fixed IP: when it changes, controllers need an update.`
+    : `Home Assistant's address was not found, so enter it here. Controllers use port ${port}.`;
+  home.address.placeholder = detected;
+  if (!home.dataset.dirty) home.address.value = address;
+}
+home.oninput = () => { home.dataset.dirty = "1"; };
+home.onsubmit = async (event) => {
+  event.preventDefault();
+  const alert = home.querySelector("[role=alert]");
+  alert.textContent = "";
+  try { await send("home", null, { address: home.address.value }); } catch (error) { alert.textContent = error.message; return; }
+  delete home.dataset.dirty;
+  await load();
+  showToast("Address saved. Update your controllers to use it.");
 };
 
 /* --- Keys --- */

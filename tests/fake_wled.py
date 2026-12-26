@@ -28,6 +28,10 @@ STATE = {
 }
 
 
+def firmware_in(body: bytes) -> bytes:
+    return body.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 2 if body.endswith(b"--") else 1)[0]
+
+
 class FakeWLED:
     def __init__(self, name: str, version: str = "16.1.0") -> None:
         self.state = copy.deepcopy(STATE)
@@ -54,6 +58,8 @@ class FakeWLED:
         self.other_network = False
         self.keys = []  # the public keys its firmware trusts; none: regular WLED
         self.challenge = ""
+        self.device = self.revision = ""  # as built in, and of the configuration it has
+        self.started = "none"
         self.requests: list[tuple[str, dict, bytes]] = []
         self.sockets: set[web.WebSocketResponse] = set()
 
@@ -107,9 +113,16 @@ class FakeWLED:
         if path == "/better/trust" and self.keys:
             self.challenge = secrets.token_hex(16)
             return web.json_response(
-                {"keys": [trust.key_id(key) for key in self.keys], "challenge": self.challenge}
+                {"keys": [trust.key_id(key) for key in self.keys], "challenge": self.challenge,
+                 "device": self.device, "home": "192.0.2.1", "config": self.started, "revision": self.revision}
             )
-        if path == "/update" and request.method == "POST" and self.keys and not self.signed(request, body):
+        if path == "/better/revision" and self.keys:
+            revision = request.query["revision"]
+            if not self.signed(request, revision.encode(), trust.REVISION):
+                return web.Response(status=403)
+            self.revision, self.started = revision, "home"
+            return web.Response(status=204)
+        if path == "/update" and request.method == "POST" and self.keys and not self.signed(request, firmware_in(body)):
             page = self.message("Update failed! The signature is not trusted.")
             page.set_status(500)
             return page
@@ -146,13 +159,12 @@ class FakeWLED:
               "hw": {"led": {"ins": [{"pin": [16], "len": 60}]}}}
     known_keys = ()  # what tests look for in a firmware file
 
-    def signed(self, request: web.Request, body: bytes) -> bool:
+    def signed(self, request: web.Request, content: bytes, purpose: bytes = trust.UPDATE) -> bool:
         challenge, self.challenge = self.challenge, ""
         signature = request.query.get("signature", "")
         if not challenge or len(signature) != 128:
             return False
-        firmware = body.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 2 if body.endswith(b"--") else 1)[0]
-        message = b"BetterWLED-OTA1" + self.info["mac"].encode() + challenge.encode() + firmware
+        message = purpose + self.info["mac"].encode() + challenge.encode() + content
         der = encode_dss_signature(int(signature[:64], 16), int(signature[64:], 16))
         for key in self.keys:
             try:

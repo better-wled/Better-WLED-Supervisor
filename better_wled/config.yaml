@@ -1,5 +1,5 @@
 name: Better WLED
-version: "1.5.0"
+version: "1.6.0"
 slug: better_wled
 description: One WLED interface for all your controllers, with a firmware builder
 url: https://github.com/better-wled/Better-WLED-Supervisor
@@ -11,6 +11,13 @@ boot: auto
 # Reads your controllers from Home Assistant's WLED integration.
 homeassistant_api: true
 homeassistant_api_proxy: true
+# To find the address that controllers can reach this app at.
+hassio_api: true
+# Controllers get their configuration here when they start.
+ports:
+  8098/tcp: 8098
+ports_description:
+  8098/tcp: Configuration for controllers
 # Compilers and built firmware; they can be downloaded and built again.
 backup_exclude:
   - "*/cache/*"

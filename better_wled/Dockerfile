@@ -9,7 +9,7 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && pip install --no-cache-dir "aiohttp>=3.13,<4" platformio==6.1.17 \
         "cryptography>=46,<51" "bcrypt>=5,<6"
 WORKDIR /app
-COPY app.py firmware.py pages.py trust.py better.js index.html problem.html firmware.html rescue.htm ./
+COPY app.py firmware.py pages.py sync.py trust.py better.js index.html problem.html firmware.html rescue.htm ./
 COPY ui ./ui
 COPY usb ./usb
 COPY trust ./trust

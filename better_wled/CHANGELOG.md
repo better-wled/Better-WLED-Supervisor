@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.0
+
+- Home Assistant now keeps the configuration of every controller: LEDs, presets and all other settings.
+  A controller asks for it when it starts, before it uses any pin
+- If a controller cannot reach Home Assistant for a minute, it starts with the copy it stored last time
+- A new device uses no pins until you set up its LEDs. Before, it used the board's default pin
+- A replaced board gets the configuration of the one before
+- This needs port 8098 on Home Assistant to be reachable for controllers, and a fixed IP address for Home
+  Assistant. Update your controllers once to use it
+
 ## 1.5.0
 
 - LED outputs, pins and the current limit are no longer built into the firmware. Set them in WLED, under

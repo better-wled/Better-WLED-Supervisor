@@ -4,6 +4,19 @@ class AsyncWebServerRequest;
 
 void betterTrustInit(AsyncWebServer& server);
 
+// SHA-256, one at a time, and whether a signature of the result is from a trusted key.
+void betterHashBegin();
+void betterHashAdd(const void* data, size_t len);
+void betterHashEnd(uint8_t* digest);
+bool betterVerify(const uint8_t* digest, const char* signatureHex);
+void betterRandom(char* out);  // 32 hex digits
+
+// better_sync.cpp: get the configuration from Home Assistant, before WLED uses any pin.
+void betterSync();
+const char* betterSyncState();
+const char* betterSyncRevision();
+bool betterSyncAccept(const char* revision);
+
 // Called with every part of an upload before it is written. Returns why it is refused, or nullptr.
 // The last part is only written once the signature is right, so a refused update never becomes active.
 const char* betterTrustCheck(AsyncWebServerRequest* request, size_t index, const uint8_t* data, size_t len, bool isFinal);

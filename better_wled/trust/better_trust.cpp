@@ -5,10 +5,14 @@
 // POST /update?signature=...  as in WLED, with an ECDSA P-256 signature (r and s, 128 hex digits) of the
 //                             SHA-256 of "BetterWLED-OTA1", the MAC address, the challenge and the file
 //
+// POST /better/revision?revision=...&signature=...  the same over "BetterWLED-REV1", the MAC address, the
+//                             challenge and the revision: Home Assistant now has the settings in use here
+//
 // A challenge works once, so a recorded update cannot be sent again later.
 
 #include "wled.h"
 #include "better_trust.h"
+#include "better_home.h"  // BETTER_ID: which device of the app this is
 #include "better_keys.h"  // BETTER_KEYS: public keys as DER; BETTER_KEY_IDS
 
 #include "src/dependencies/micro-ecc/uECC.h"
@@ -54,18 +58,22 @@ void hashEnd(uint8_t* digest) {
 }
 #endif
 
-bool verify() {
-  uint8_t digest[32];
-  hashEnd(digest);
+bool trusted(const uint8_t* digest) {
   for (const auto& der : trustedKeys) {
-    if (uECC_verify(der + 27, digest, sizeof(digest), signature, uECC_secp256r1())) return true;
+    if (uECC_verify(der + 27, digest, 32, signature, uECC_secp256r1())) return true;
   }
   return false;
 }
 
-bool readSignature(const String& hex) {
-  if (hex.length() != 2 * SIGNATURE_SIZE) return false;
-  for (size_t i = 0; i < hex.length(); i++) {
+bool verify() {
+  uint8_t digest[32];
+  hashEnd(digest);
+  return trusted(digest);
+}
+
+bool readSignature(const char* hex) {
+  if (strlen(hex) != 2 * SIGNATURE_SIZE) return false;
+  for (size_t i = 0; i < 2 * SIGNATURE_SIZE; i++) {
     const char c = hex[i];
     const int digit = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
     if (digit < 0) return false;
@@ -76,17 +84,24 @@ bool readSignature(const String& hex) {
 
 }  // namespace
 
-void betterTrustChallenge(char* out) {
+void betterHashBegin() { current = nullptr; hashBegin(); }
+void betterHashAdd(const void* data, size_t len) { hashAdd(data, len); }
+void betterHashEnd(uint8_t* digest) { hashEnd(digest); }
+
+bool betterVerify(const uint8_t* digest, const char* signatureHex) {
+  return readSignature(signatureHex) && trusted(digest);
+}
+
+void betterRandom(char* out) {
   for (size_t i = 0; i < 4; i++) {
     const uint32_t random = HW_RND_REGISTER;  // WLED's name for the chip's random numbers
-    snprintf_P(challenge + 8 * i, 9, PSTR("%08x"), (unsigned)random);
+    snprintf_P(out + 8 * i, 9, PSTR("%08x"), (unsigned)random);
   }
-  strcpy(out, challenge);
 }
 
 const char* betterTrustBegin(AsyncWebServerRequest* request, const String& hex, const char* mac) {
   current = nullptr;
-  if (!challenge[0] || !readSignature(hex)) return "This controller only accepts updates signed by its Home Assistant.";
+  if (!challenge[0] || !readSignature(hex.c_str())) return "This controller only accepts updates signed by its Home Assistant.";
   hashBegin();
   hashAdd("BetterWLED-OTA1", 15);
   hashAdd(mac, 12);
@@ -119,13 +134,32 @@ const char* betterTrustCheck(AsyncWebServerRequest* request, size_t index, const
 
 void betterTrustInit(AsyncWebServer& server) {
   server.on("/better/trust", HTTP_GET, [](AsyncWebServerRequest* request) {
-    char fresh[33];
-    betterTrustChallenge(fresh);
-    String answer = F("{\"keys\":[" BETTER_KEY_IDS "],\"challenge\":\"");
-    answer += fresh;
+    betterRandom(challenge);
+    String answer = F("{\"keys\":[" BETTER_KEY_IDS "],\"device\":\"" BETTER_ID "\",\"home\":\"" BETTER_HOST "\",\"config\":\"");
+    answer += betterSyncState();
+    answer += F("\",\"revision\":\"");
+    answer += betterSyncRevision();
+    answer += F("\",\"challenge\":\"");
+    answer += challenge;
     answer += F("\"}");
     AsyncWebServerResponse* response = request->beginResponse(200, F("application/json"), answer);
     response->addHeader(F("Cache-Control"), F("no-store"));
     request->send(response);
+  });
+  server.on("/better/revision", HTTP_POST, [](AsyncWebServerRequest* request) {
+    const AsyncWebParameter* hex = request->getParam(F("signature"));
+    const AsyncWebParameter* revision = request->getParam(F("revision"));
+    // An update being received uses the same hash, and must not be disturbed.
+    if (current || !hex || !revision || !challenge[0]) { request->send(409); return; }
+    uint8_t digest[32];
+    hashBegin();
+    hashAdd("BetterWLED-REV1", 15);
+    hashAdd(escapedMac.c_str(), 12);
+    hashAdd(challenge, 32);
+    hashAdd(revision->value().c_str(), revision->value().length());
+    hashEnd(digest);
+    challenge[0] = '\0';
+    const bool good = betterVerify(digest, hex->value().c_str()) && betterSyncAccept(revision->value().c_str());
+    request->send(good ? 204 : 403);
   });
 }

@@ -177,6 +177,19 @@ async def refresh_devices(app: web.Application) -> None:
     app["devices"].update(devices)
 
 
+def changes_configuration(request: web.Request, path: str, body: bytes = b"") -> bool:
+    """Whether a request may change what a controller keeps: settings, presets or other files."""
+    if request.method == "GET":
+        return path == "edit" and request.query.get("func") == "delete"
+    if path.startswith("json"):
+        return path.rstrip("/") == "json/cfg" or changes_presets(body)
+    return path.startswith("settings") or path in ("upload", "edit")
+
+
+def changes_presets(message: bytes | str) -> bool:
+    return any(word in message for word in ((b"psave", b"pdel") if isinstance(message, bytes) else ("psave", "pdel")))
+
+
 def base_path(request: web.Request) -> str:
     """Path under which the browser sees this app."""
     path = request.headers.get("X-Ingress-Path", "")
@@ -293,14 +306,17 @@ async def proxy(request: web.Request, device: Device, path: str, base: str) -> w
         if name in request.headers
     }
     # Read first: WLED's web server cannot receive a body of unknown length.
+    sent = await request.read()
     async with request.app["http"].request(
         request.method,
         url,
-        data=await request.read() or None,
+        data=sent or None,
         headers=headers,
         allow_redirects=False,
     ) as upstream:
         body = await upstream.read()
+        if changes_configuration(request, path, sent):
+            request.app["firmware"].sync.changed(device.host)
         kept = {
             name: upstream.headers[name]
             for name in (
@@ -329,6 +345,8 @@ async def proxy_websocket(request: web.Request, device: Device, path: str) -> we
         async for message in source:
             if message.type is WSMsgType.TEXT:
                 await target.send_str(message.data)
+                if source is browser and changes_presets(message.data):
+                    request.app["firmware"].sync.changed(device.host)
             elif message.type is WSMsgType.BINARY:
                 await target.send_bytes(message.data)
 

@@ -31,6 +31,7 @@ import aiohttp
 from aiohttp import web
 
 import pages
+import sync
 import trust
 
 log = logging.getLogger("better_wled.firmware")
@@ -184,13 +185,19 @@ DEFAULTS = (
     ("wled00/wled_server.cpp", r'if \((?:false && )?request->hasArg\("revert"\)', 'if (false && request->hasArg("revert")'),
     # WLED has no build option for a fixed address. This runs before the settings are read, so those win.
     ("wled00/wled.cpp",
-     r"(\n  multiWiFi\.push_back\(WiFiConfig\(CLIENT_SSID, ?CLIENT_PASS\)\);.*\n)(?:#ifdef BETTER_IP\n(?:  .*\n)+#endif\n)?",
+     r"(\n  multiWiFi\.push_back\(WiFiConfig\(CLIENT_SSID, ?CLIENT_PASS\)\);.*\n)(?:#ifdef BETTER_IP\n(?:  .*\n)+#endif\n)?(?:  betterSync.*\n)?",
      r"\1#ifdef BETTER_IP\n"
      "  multiWiFi[0].staticIP = IPAddress(BETTER_IP);\n"
      "  multiWiFi[0].staticGW = IPAddress(BETTER_GATEWAY);\n"
      "  multiWiFi[0].staticSN = IPAddress(BETTER_SUBNET);\n"
      "  dnsAddress = IPAddress(BETTER_DNS);\n"
-     "#endif\n"),
+     "#endif\n"
+     "  betterSync();  // the configuration from Home Assistant, before any pin is used\n"),
+    ("wled00/wled.cpp", r'#include "wled.h"\n(?:#include "better_trust.h"\n)?',
+     '#include "wled.h"\n#include "better_trust.h"\n'),
+    # Without a configuration, WLED would start with an LED output on the board's default pin.
+    ("wled00/cfg.cpp", r"\} else if \((?:false && )?fromFS\) \{(\n    //if busses failed to load)",
+     r"} else if (false && fromFS) {\1"),
     ("wled00/wled.cpp", r"if \((?:false && )?aOtaEnabled\) ArduinoOTA.begin", "if (false && aOtaEnabled) ArduinoOTA.begin"),
 )
 TRUST_CODE = {
@@ -237,6 +244,11 @@ def my_config(device: dict, wifi: dict) -> str:
         "CLIENT_SSID": c_string(wifi["ssid"]),
         "CLIENT_PASS": c_string(wifi["password"]),
         "SERVERNAME": c_string(device["name"]),
+        # No pin is used until there is a configuration, whatever the board's defaults are.
+        "BTNPIN": "-1",
+        "BTNTYPE": "BTN_TYPE_NONE",
+        "RLYPIN": "-1",
+        "IRPIN": "-1",
     }
     if device["hostname"]:
         defines["MDNS_NAME"] = c_string(device["hostname"])
@@ -252,6 +264,13 @@ def my_config(device: dict, wifi: dict) -> str:
     return "#pragma once\n" + "".join(
         f"#undef {name}\n#define {name} {value}\n" for name, value in defines.items()
     )
+
+
+def home_header(device_id: str, home: tuple[str, int | None]) -> str:
+    """better_home.h: which device this is, and where it finds this app."""
+    host, port = home
+    return (f"#pragma once\n#define BETTER_ID {c_string(device_id)}\n"
+            f"#define BETTER_HOST {c_string(host)}\n#define BETTER_PORT {port or 0}\n")
 
 
 def override_ini(device: dict) -> str:
@@ -326,13 +345,14 @@ class Firmware:
         self.file = DATA / "firmware.json"
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
-                     "keys": [], "extra_key": ""}
+                     "keys": [], "extra_key": "", "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
         if not self.data["keys"]:
             self.data["keys"] = [trust.create()]
             self.save()
+        self.sync = sync.Sync(app, self, DATA)
         self.jobs: list[Job] = []
         self.wake = asyncio.Event()
         self.running: asyncio.Task | None = None
@@ -432,11 +452,11 @@ class Firmware:
     def wifi(self, device: dict) -> dict:
         return device["wifi"] if device["wifi"]["ssid"] else self.data["wifi"]
 
-    def fingerprint(self, device: dict, tag: str) -> str:
+    def fingerprint(self, device_id: str, device: dict, tag: str) -> str:
         """Changes when the firmware would."""
         return hashlib.sha256(
             f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}\n{DEFAULTS}"
-            f"\n{TRUST_CODE}\n{PAGES_VERSION}\n{trust.header(self.trusted())}".encode()
+            f"\n{TRUST_CODE}\n{PAGES_VERSION}\n{trust.header(self.trusted())}{home_header(device_id, self.sync.home())}".encode()
         ).hexdigest()
 
     # --- Keys ----------------------------------------------------------------------------------
@@ -514,9 +534,13 @@ class Firmware:
             del public["ap_password"]
             public["wifi"] = {"ssid": device["wifi"]["ssid"]}
             public["controller"] = controller
+            saved = self.sync.store.index(device_id)
+            public["configuration"] = {
+                "saved": saved and saved["saved"], **self.sync.status.get(device["mac"], {}),
+            }
             public["image"] = image and {
                 "version": image["version"], "chip": image["chip"],
-                "current": bool(tag) and image["fingerprint"] == self.fingerprint(device, tag),
+                "current": bool(tag) and image["fingerprint"] == self.fingerprint(device_id, device, tag),
             }
             public["update"] = bool(
                 tag and controller and version_key(controller["version"]) < version_key(tag)
@@ -533,6 +557,7 @@ class Firmware:
             "jobs": self.public_jobs(),
             "backups": self.list_backups(),
             "keys": self.public_keys(),
+            "home": {"address": self.data["address"], "detected": self.data["detected"], "port": self.sync.port},
         }
 
     def public_jobs(self) -> list[dict]:
@@ -555,6 +580,11 @@ class Firmware:
         device = self.data["devices"][device_id]
         if not self.wifi(device)["ssid"]:
             raise Invalid("Enter your Wi-Fi details first.")
+        address, port = self.sync.home()
+        if not port:
+            raise Invalid("Controllers cannot reach this app: its port 8098 is turned off. Turn it on in the app's Configuration.")
+        if not address:
+            raise Invalid("Enter the address of this Home Assistant first. Controllers get their configuration from it.")
         if not self.data["release"].get("tag"):
             raise Invalid("WLED's latest version is not known yet. Check your internet connection.")
         self.add_job(device_id, device["name"], action)
@@ -607,10 +637,12 @@ class Firmware:
             chip = next((b["chip"] for b in boards if b["id"] == board), None)
             await self.check_accepts(controller["host"], chip)  # before the long build
             await self.backup(job, controller)
+            job.step = "Saving the configuration in Home Assistant"
+            await self.sync.keep(job.device, controller["host"])
         device = dict(self.data["devices"][job.device])
         tag = self.data["release"]["tag"]
         image = self.image(job.device)
-        if not image or image["fingerprint"] != self.fingerprint(device, tag):
+        if not image or image["fingerprint"] != self.fingerprint(job.device, device, tag):
             await self.build(job, device, tag)
         if job.action == "update":
             await self.install(job, device)
@@ -672,7 +704,8 @@ class Firmware:
         await self.prepare_pages(job, source, tag)
 
         wifi = self.wifi(device)
-        fingerprint = self.fingerprint(device, tag)
+        fingerprint = self.fingerprint(job.device, device, tag)
+        home = home_header(job.device, self.sync.home())
         (source / "wled00/my_config.h").write_text(my_config(device, wifi))
         (source / "platformio_override.ini").write_text(override_ini(device))
         if "WLED_USE_MY_CONFIG" not in (source / "platformio.ini").read_text():
@@ -680,6 +713,7 @@ class Firmware:
         change_defaults(source)
         keys = self.trusted()
         write_changed(source / "wled00/better_keys.h", trust.header(keys))
+        write_changed(source / "wled00/better_home.h", home)
         first = not (self.cache / "platformio/platforms").exists()
         job.step = "Building" + (" (the first time also downloads the compilers)" if first else "")
         environment = f"better_{device['board']}"
@@ -773,6 +807,7 @@ class Firmware:
         answer = await self.ask_trust(controller["host"])
         if not answer or trust.key_id(self.trusted()[0]) not in answer["keys"]:
             raise Failed("The controller was updated, but does not report this Home Assistant's key.")
+        self.sync.changed(controller["host"])
         job.step = f"Done. Running WLED {after['ver']}"
 
     async def check_accepts(self, host: str, chip: str | None) -> dict:
@@ -790,6 +825,15 @@ class Firmware:
         """Install firmware and return what the controller says about itself afterwards."""
         before = await self.check_accepts(host, chip)
         job.step = "Sending the firmware. Keep the controller powered"
+        # Until the firmware has arrived, nothing else may ask for a new challenge.
+        async with self.sync.lock:
+            await self.deliver(host, firmware, before)
+        after = await self.restarted(job, host, before)
+        if after["ver"] != version:
+            raise Failed(f"The controller restarted, but runs WLED {after['ver']}.")
+        return after
+
+    async def deliver(self, host: str, firmware: bytes, before: dict) -> None:
         query = {}
         if answer := await self.ask_trust(host):
             query["signature"] = await asyncio.to_thread(
@@ -817,10 +861,6 @@ class Firmware:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise Failed(f"The connection broke while sending: {err or 'no answer'}. "
                          "The controller keeps its old firmware; try again.") from None
-        after = await self.restarted(job, host, before)
-        if after["ver"] != version:
-            raise Failed(f"The controller restarted, but runs WLED {after['ver']}.")
-        return after
 
     async def restarted(self, job: Job, host: str, before: dict) -> dict:
         job.step = "Waiting for the controller to restart"
@@ -968,6 +1008,21 @@ class Firmware:
             files = {name.removeprefix("files/"): archive.read(name)
                      for name in archive.namelist() if name.startswith("files/")}
         host = (await self.find(job, about["mac"]))["host"]
+        device_id = self.key(about["mac"])
+        if device_id in self.data["devices"] and "cfg.json" in files:
+            # First here, or the controller would get the present configuration back when it restarts.
+            kept = {name: content for name, content in files.items() if sync.own_file(name)}
+            kept["cfg.json"] = sync.shared_settings(json.loads(files["cfg.json"]))
+            async with self.sync.lock:
+                self.sync.restoring.add(device_id)
+                await asyncio.to_thread(self.sync.store.save, device_id, about["mac"], kept)
+        try:
+            await self.restore_to(job, host, about, firmware, files)
+        finally:
+            self.sync.restoring.discard(device_id)
+            self.sync.changed(host)
+
+    async def restore_to(self, job: Job, host: str, about: dict, firmware: bytes | None, files: dict) -> None:
         if firmware:
             await self.send(job, host, firmware, about["chip"], about["version"])
         job.step = "Restoring settings and presets"
@@ -1172,6 +1227,11 @@ async def change(request: web.Request) -> web.Response:
             raise Invalid("This device no longer exists.")
         elif action == "wifi" and device_id is None:
             firmware.data["wifi"] = clean_wifi(body, firmware.data["wifi"])
+        elif action == "home" and device_id is None:
+            address = text(body, "address", "Address", 1, 64).strip().lower()
+            if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?", address):
+                raise Invalid("Address must be an IP address or a host name, without http:// or a port.")
+            firmware.data["address"] = address
         elif action == "save":
             device = clean_device(body, devices.get(device_id, {}))
             if any(d["name"] == device["name"] for i, d in devices.items() if i != device_id):
@@ -1186,6 +1246,7 @@ async def change(request: web.Request) -> web.Response:
                 j for j in firmware.jobs if j.device != device_id or j is firmware_running(firmware)
             ]
             del devices[device_id]
+            firmware.sync.store.delete(device_id)
             shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
         elif action in ("build", "update") and device_id:
             firmware.queue(device_id, action)
@@ -1228,6 +1289,9 @@ async def get_file(request: web.Request) -> web.StreamResponse:
 def setup(app: web.Application, refresh_devices) -> None:
     async def background(app: web.Application):
         app["firmware"] = firmware = Firmware(app, refresh_devices)
+        await firmware.sync.detect()
+        serving = firmware.sync.serve(app)
+        await anext(serving)
         tasks = [asyncio.create_task(firmware.work()), asyncio.create_task(firmware.check_regularly())]
         yield
         for task in tasks:
@@ -1235,6 +1299,7 @@ def setup(app: web.Application, refresh_devices) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
         if firmware.running:
             await asyncio.gather(firmware.running, return_exceptions=True)
+        await anext(serving, None)
 
     app.cleanup_ctx.append(background)
     app.router.add_get("/firmware/", show_page)

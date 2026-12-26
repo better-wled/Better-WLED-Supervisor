@@ -18,6 +18,7 @@ sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
 import firmware  # noqa: E402
 import pages  # noqa: E402
+import sync  # noqa: E402
 import trust  # noqa: E402
 from fake_wled import FakeWLED  # noqa: E402
 
@@ -55,6 +56,11 @@ static void createEditHandler();
   multiWiFi.push_back(WiFiConfig(CLIENT_SSID,CLIENT_PASS)); // initialise vector with default WiFi
 
   if (aOtaEnabled) ArduinoOTA.begin();
+""",
+    "cfg.cpp": """  } else if (fromFS) {
+    //if busses failed to load, add default (fresh install, FS issue, ...)
+  } else if (fromFS) {
+    // new install/missing configuration (button 0 has defaults)
 """,
 }
 ADDRESS = {"ip": "192.168.1.50", "gateway": "192.168.1.1", "subnet": "255.255.255.0"}
@@ -100,7 +106,7 @@ def write_sources(folder: pathlib.Path) -> None:
     ))
 
 
-class FirmwareTest(unittest.IsolatedAsyncioTestCase):
+class Base(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         tools = self.tmp / "bin"
@@ -125,6 +131,7 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         firmware.DATA = self.tmp / "data"
         firmware.DATA.mkdir()
         firmware.FREE_SPACE = 0
+        sync.PORT, sync.SETTLE = 0, 0
 
         # A stand-in for GitHub.
         self.latest, self.api_status = "v16.1.0", 200
@@ -137,6 +144,7 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         firmware.API = firmware.RAW = firmware.DOWNLOADS = str(self.github.make_url("")).rstrip("/")
         self.client = TestClient(TestServer(better_wled.create_app()))
         await self.client.start_server()
+        self.client.app["firmware"].data["detected"] = "192.0.2.1"
         await self.post("check")
 
     async def asyncTearDown(self):
@@ -159,6 +167,40 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         [listed] = await (await self.client.get("/devices")).json()
         return await (await self.client.get(f"/firmware/offer/{listed['id']}")).json()
 
+    async def post(self, path, body=None, status=200):
+        response = await self.client.post(f"/firmware/{path}", json=body or {})
+        answer = await response.json()
+        self.assertEqual(response.status, status, answer)
+        return answer.get("error") if status != 200 else answer["id"]
+
+    async def state(self):
+        return await (await self.client.get("/firmware/state")).json()
+
+    async def finished(self, device_id, seconds=10):
+        async with asyncio.timeout(seconds):
+            while True:
+                jobs = await (await self.client.get("/firmware/jobs")).json()
+                job = next(job for job in jobs if job["device"] == device_id)
+                if job["state"] not in ("waiting", "running"):
+                    return job
+                await asyncio.sleep(0.05)
+
+    async def add_existing(self, **changes):
+        await self.post("wifi", WIFI)
+        [controller] = (await self.state())["controllers"]
+        self.assertEqual(controller["version"], "16.0.0")
+        return await self.post("save", device(mac=controller["mac"], **changes))
+
+    def trust_known(self, app_firmware, *more):
+        keys = [trust.load_private(k).public_key() for k in app_firmware.data["keys"]]
+        self.wled.known_keys = [*keys, *more]
+
+    async def install(self, one):
+        await self.post(f"update/{one}")
+        return await self.finished(one)
+
+
+class FirmwareTest(Base):
     async def test_offer_backup_install_and_restore(self):
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
         offer = await self.offer()
@@ -267,24 +309,6 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(state["version"], "16.2.0")
             self.assertTrue(state["check_error"])
 
-    async def post(self, path, body=None, status=200):
-        response = await self.client.post(f"/firmware/{path}", json=body or {})
-        answer = await response.json()
-        self.assertEqual(response.status, status, answer)
-        return answer.get("error") if status != 200 else answer["id"]
-
-    async def state(self):
-        return await (await self.client.get("/firmware/state")).json()
-
-    async def finished(self, device_id, seconds=10):
-        async with asyncio.timeout(seconds):
-            while True:
-                jobs = await (await self.client.get("/firmware/jobs")).json()
-                job = next(job for job in jobs if job["device"] == device_id)
-                if job["state"] not in ("waiting", "running"):
-                    return job
-                await asyncio.sleep(0.05)
-
     async def test_boards(self):
         self.assertEqual(firmware.parse_boards(INI), [
             {"id": "esp32dev", "release": "ESP32", "chip": "ESP32"},
@@ -354,8 +378,10 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         old = {key: value for key, value in clean.items() if key not in ADDRESS and key != "dns"}
         old.update(outputs=[{"type": "WS2812_RGB", "pins": "16", "count": 60}], milliamps=3000, relay=12)
         for text in (header, firmware.my_config(old, WIFI)):
-            for macro in ("LED_TYPES", "DATA_PINS", "PIXEL_COUNTS", "ABL_", "BTNPIN", "RLYPIN", "IRPIN"):
+            for macro in ("LED_TYPES", "DATA_PINS", "PIXEL_COUNTS", "ABL_"):
                 self.assertNotIn(macro, text)
+            for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
+                self.assertIn(f"#define {macro} -1\n", text)
         self.assertNotIn("BETTER_IP", firmware.my_config(old, WIFI))
         self.assertNotIn("BETTER_IP", firmware.my_config(firmware.clean_device(device(ip="0.0.0.0"), {}), WIFI))
         self.assertEqual(firmware.override_ini(clean), (
@@ -363,12 +389,6 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
             "build_flags = ${env:esp32dev.build_flags}\n  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
             "custom_usermods = ${env:esp32dev.custom_usermods} Temperature multi_relay\n"
         ))
-
-    async def add_existing(self, **changes):
-        await self.post("wifi", WIFI)
-        [controller] = (await self.state())["controllers"]
-        self.assertEqual(controller["version"], "16.0.0")
-        return await self.post("save", device(mac=controller["mac"], **changes))
 
     async def test_update_over_the_network(self):
         one = await self.add_existing()
@@ -420,14 +440,6 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         header.write_text("bool renamed _INIT(true);")
         with self.assertRaises(firmware.Failed):
             firmware.change_defaults(header.parent.parent)
-
-    def trust_known(self, app_firmware, *more):
-        keys = [trust.load_private(k).public_key() for k in app_firmware.data["keys"]]
-        self.wled.known_keys = [*keys, *more]
-
-    async def install(self, one):
-        await self.post(f"update/{one}")
-        return await self.finished(one)
 
     async def test_signed_updates_and_keys(self):
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
