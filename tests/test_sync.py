@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import unittest.mock
 
+import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -327,6 +328,14 @@ class SyncTest(test_firmware.Base):
     async def test_name_that_is_not_text(self):
         self.assertEqual(sync.loads(b'{"name":"a\xff"}')["name"], "a\ufffd")
         firmware.my_config(firmware.clean_device(device(name=sync.loads(b'"a\xff"')), {}), WIFI)
+
+    async def test_log_is_brief(self):
+        answer = await self.client.app["http"].get(f"http://{self.wled_host()}/nothing")
+        with self.assertRaises(aiohttp.ClientResponseError) as caught:
+            answer.raise_for_status()
+        self.assertEqual(sync.brief(caught.exception), "it answered 404 for /nothing")
+        self.assertEqual(sync.brief(TimeoutError()), "TimeoutError")
+        self.assertLess(len(sync.brief(ValueError("x" * 9000))), 201)
 
     async def test_damaged_settings(self):
         await self.post("wifi", WIFI)

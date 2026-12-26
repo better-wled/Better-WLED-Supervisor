@@ -11,11 +11,13 @@
 import asyncio
 import collections
 import configparser
+import contextlib
 import dataclasses
 import datetime
 import hashlib
 import io
 import ipaddress
+import itertools
 import json
 import logging
 import os
@@ -24,6 +26,7 @@ import re
 import secrets
 import shutil
 import signal
+import threading
 import time
 import zipfile
 
@@ -48,7 +51,19 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 KEEP_BACKUPS = 5
 CHECK_EVERY = 6 * 3600
 FREE_SPACE = 5 * 1024**3
-BUILD_TIMEOUT = 3 * 3600
+# Home Assistant runs on the same machine and always goes first. In bytes:
+START_MEMORY = 900 * 2**20    # free memory needed to start building
+LOW_MEMORY = 300 * 2**20      # a build is stopped before less than this is left
+COMPILER_MEMORY = 500 * 2**20  # what one compiler may need
+LOW_SPACE = 500 * 2**20
+# Each command of a build gives way to everything else, and is the first to go if memory runs out.
+# A machine that does not allow one of these still builds.
+GIVE_WAY = """exec 3>&2 2>/dev/null
+echo 1000 > /proc/self/oom_score_adj
+renice -n 19 $$ >/dev/null
+ionice -c 3 -p $$
+exec "$@" 2>&3 3>&-"""
+BUILD_TIMEOUT = 8 * 3600
 CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3"}
 TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NOT_NOW = 24 * 3600  # how long "Not now" lasts
@@ -60,6 +75,10 @@ class Invalid(Exception):
 
 class Failed(Exception):
     """A build or update did not work; the text is shown to the user."""
+
+
+class LowMemory(Failed):
+    pass
 
 
 def c_string(value: str) -> str:
@@ -330,6 +349,7 @@ class Job:
     started: float = 0.0
     seconds: int = 0
     files: int = 0  # compiled so far
+    lowest: int = 0  # least free memory seen while building, in MB
 
     def public(self) -> dict:
         seconds = int(time.monotonic() - self.started) if self.state == "running" else self.seconds
@@ -354,7 +374,8 @@ class Firmware:
             self.data["keys"] = [trust.create()]
             self.save()
         self.sync = sync.Sync(app, self, DATA)
-        self.jobs: list[Job] = []
+        self.note_lock = threading.Lock()
+        self.jobs: list[Job] = self.interrupted()
         self.wake = asyncio.Event()
         self.running: asyncio.Task | None = None
         self.check_error = ""
@@ -566,6 +587,38 @@ class Firmware:
 
     # --- Building ------------------------------------------------------------------------------
 
+    def note(self, job: Job) -> None:
+        """Keep on disk what a job is doing, so that it can still be seen after a crash."""
+        path = self.cache / "last-job.json"
+        temporary = path.with_suffix(".tmp")
+        with self.note_lock:  # several threads get here
+            try:
+                self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with temporary.open("w") as file:
+                    json.dump({**job.public(), "lowest": job.lowest, "log": list(job.log)}, file)
+                    file.flush()
+                    os.fsync(file.fileno())
+                temporary.replace(path)
+            except (OSError, RuntimeError) as err:  # storage is full, or the log grew meanwhile
+                log.warning("Could not save the progress: %s", err)
+
+    def interrupted(self) -> list[Job]:
+        """The job that was running when the app or the whole machine stopped."""
+        try:
+            last = json.loads((self.cache / "last-job.json").read_text())
+            if last["state"] != "running":
+                return []
+            job = Job(last["device"], last["name"], last["action"], state="failed", seconds=last["seconds"],
+                      files=last["files"], lowest=last["lowest"])
+            job.log.extend(last["log"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return []
+        job.step = (f"Home Assistant or this app restarted during: {last['step']}"
+                    + (f", after {job.files} files" if job.files else "")
+                    + (f". The least free memory seen was {job.lowest} MB" if job.lowest else "") + ".")
+        log.warning("%s: %s", job.name, job.step)
+        return [job]
+
     def add_job(self, key: str, name: str, action: str, backup: str = "") -> None:
         if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
             raise Invalid("Something is already being done for this device.")
@@ -610,6 +663,7 @@ class Firmware:
                 continue
             job.state, job.started = "running", time.monotonic()
             self.running = asyncio.create_task(self.run(job))
+            await asyncio.to_thread(self.note, job)
             try:
                 await asyncio.wait([self.running])
             finally:
@@ -623,6 +677,7 @@ class Firmware:
                 log.warning("%s: %s", job.name, job.step, exc_info=None if isinstance(err, Failed) else err)
             else:
                 job.state = "done"
+            await asyncio.to_thread(self.note, job)
 
     async def run(self, job: Job) -> None:
         if job.action == "backup":
@@ -654,8 +709,7 @@ class Firmware:
         else:
             job.step = "Firmware is ready"
 
-    async def command(self, job: Job, *args: str, cwd: pathlib.Path, board: str = "") -> None:
-        cores = os.cpu_count() or 1
+    async def command(self, job: Job, *args: str, cwd: pathlib.Path, board: str = "", compilers: int = 1) -> None:
         environment = {
             # Not our whole environment: downloaded build scripts must not get Home Assistant's token.
             **{k: v for k, v in os.environ.items() if k in ("PATH", "LANG") or k.lower().endswith("_proxy")
@@ -666,14 +720,15 @@ class Firmware:
             # One per board: PlatformIO empties the folder when the build options change.
             "PLATFORMIO_BUILD_DIR": str(self.cache / "source/.pio/build" / board),
             "PLATFORMIO_SETTING_ENABLE_TELEMETRY": "no",
-            "PLATFORMIO_RUN_JOBS": str(max(1, min(cores, memory() // 700_000_000))),
+            "PLATFORMIO_RUN_JOBS": str(compilers),
             "NO_COLOR": "1",
         }
         process = await asyncio.create_subprocess_exec(
-            *args, cwd=cwd, env=environment, start_new_session=True, limit=2**20,
+            "sh", "-c", GIVE_WAY, "sh", *args, cwd=cwd, env=environment, start_new_session=True, limit=2**20,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
+        watching = asyncio.create_task(self.watch(job, process, stopped := []))
         try:
             async with asyncio.timeout(BUILD_TIMEOUT):
                 while line := await process.stdout.readline():
@@ -682,15 +737,58 @@ class Firmware:
                     job.log.append(text_line)
                 code = await process.wait()
         except TimeoutError:
-            raise Failed("The build took more than three hours and was stopped.") from None
+            raise Failed("The build took more than eight hours and was stopped.") from None
         finally:
-            if process.returncode is None:
+            watching.cancel()
+            with contextlib.suppress(ProcessLookupError):  # also what it left behind
                 os.killpg(process.pid, signal.SIGKILL)
-                await process.wait()
+            await process.wait()
+        if stopped:
+            raise stopped[0]
         if code:
             raise Failed("The build failed. The log shows why.")
 
+    async def watch(self, job: Job, process, stopped: list) -> None:
+        """Stop a command before it takes the memory or storage that Home Assistant needs."""
+        for second in itertools.count():
+            free = memory()
+            job.lowest = min(job.lowest or 2**31, free // 2**20)
+            if second % 10 == 0:
+                await asyncio.to_thread(self.note, job)
+            if free < LOW_MEMORY or starved():
+                problem = LowMemory(f"Stopped to protect Home Assistant: only {free // 2**20} MB of memory was still free.")
+            elif shutil.disk_usage(self.cache).free < LOW_SPACE:
+                problem = Failed("Stopped to protect Home Assistant: its storage is almost full.")
+            else:
+                await asyncio.sleep(1)
+                continue
+            stopped.append(problem)
+            job.log.append(str(problem))
+            # PlatformIO notes what is finished when it is interrupted, so that can be used again.
+            for how, wait in ((signal.SIGINT, 10), (signal.SIGKILL, 0)):
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, how)
+                await asyncio.sleep(wait)
+            return
+
+    async def compile(self, job: Job, environment: str, source: pathlib.Path, board: str) -> None:
+        free = memory()
+        # Half of the processor stays free, or Home Assistant would stop responding and be restarted.
+        compilers = max(1, min((os.cpu_count() or 1) // 2, (free - LOW_MEMORY) // COMPILER_MEMORY))
+        job.log.append(f"{free // 2**20} MB of memory free, {compilers} compiler(s) at a time")
+        try:
+            await self.command(job, "pio", "run", "-e", environment, cwd=source, board=board, compilers=compilers)
+        except LowMemory:
+            if compilers == 1:
+                raise
+            job.step = "Building more slowly, because memory ran low"
+            await asyncio.sleep(5)
+            await self.command(job, "pio", "run", "-e", environment, cwd=source, board=board)
+
     async def build(self, job: Job, device: dict, tag: str) -> None:
+        if (free := memory()) < START_MEMORY:
+            raise Failed(f"Not enough memory: {free // 2**20} MB is free, and building needs at least "
+                         f"{START_MEMORY // 2**20} MB. Stop other apps, or build on a stronger Home Assistant.")
         source = self.cache / "source"
         self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
         marker = source / ".better-wled-tag"
@@ -722,7 +820,7 @@ class Firmware:
         first = not (self.cache / "platformio/platforms").exists()
         job.step = "Building" + (" (the first time also downloads the compilers)" if first else "")
         environment = f"better_{device['board']}"
-        await self.command(job, "pio", "run", "-e", environment, cwd=source, board=device["board"])
+        await self.compile(job, environment, source, device["board"])
         job.step = "Preparing the files"
         await self.command(job, "pio", "run", "-e", environment, "-t", "idedata", cwd=source, board=device["board"])
         await asyncio.to_thread(
@@ -1092,6 +1190,7 @@ class Firmware:
             except (*NETWORK_ERRORS, IndexError, TypeError):
                 ssid = ""
         return {
+            "failed": next((j.step for j in self.jobs if j.device == key and j.state == "failed"), ""),
             "kind": kind, "mac": mac, "name": device.name, "version": version,
             "latest": tag.removeprefix("v"), "ssid": ssid, "wifi_needed": wifi_needed,
             "board": known["board"] if known else self.board_for(str(info.get("release", ""))),
@@ -1141,7 +1240,20 @@ def plain(page: str) -> str:
 
 
 def memory() -> int:
-    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    """What is free on the whole machine, including what caches would give back."""
+    for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+        if line.startswith("MemAvailable:"):
+            return int(line.split()[1]) * 1024
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_AVPHYS_PAGES")
+
+
+def starved() -> bool:
+    """Whether the machine spends much of its time waiting for memory (swapping)."""
+    try:
+        text = pathlib.Path("/proc/pressure/memory").read_text()
+        return float(re.search(r"full avg10=([\d.]+)", text)[1]) > 25
+    except (OSError, TypeError, ValueError):
+        return False  # not every machine measures it
 
 
 # --- Web --------------------------------------------------------------------------------------

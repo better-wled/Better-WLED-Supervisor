@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.6.3
+
+- Fixed: building firmware could take all memory and processor time, so that Home Assistant crashed or
+  restarted. A build now uses at most half of the processor, looks at the memory that is really free,
+  and is slowed down or stopped before Home Assistant runs short
+- After a crash or restart, the app shows which step was interrupted, and its log. It does not start
+  again by itself
+- The log no longer contains whole preset files when something goes wrong, and says when a PIN is in the way
+- Builds may take up to eight hours, because they are gentler
+
 ## 1.6.2
 
 - Fixed: backing up and installing failed with "UnicodeDecodeError" if a name or other setting on the

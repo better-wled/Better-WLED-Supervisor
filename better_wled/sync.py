@@ -36,6 +36,13 @@ NETWORK = ("nw", "ap", "eth")
 ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError, OSError)
 
 
+def brief(err: Exception) -> str:
+    """For the log: some errors contain everything that was received."""
+    if isinstance(err, aiohttp.ClientResponseError):
+        return f"it answered {err.status} for {err.request_info.real_url.path}"
+    return (str(err) or type(err).__name__)[:200]
+
+
 def own_file(name: str) -> bool:
     """Files that are part of a configuration; not passwords, WLED's spare copies or our own notes."""
     return bool(re.fullmatch(r"[\w. -]{1,38}", name)) and not re.match(r"(wsec|cfg)\.json$|bkp\.|rst\.|better\.", name)
@@ -217,6 +224,8 @@ class Sync:
             raise ValueError("incomplete settings")
         files = {"cfg.json": shared_settings(settings)}
         async with session.get(f"http://{host}/edit?func=list&path=/&list=/") as response:
+            if response.status == 401:
+                raise ValueError("it is locked with a PIN. Enter it in its Config, so that changes can be saved")
             response.raise_for_status()
             names = [entry["name"].lstrip("/") for entry in loads(await response.read())
                      if entry.get("type", "file") == "file"]
@@ -281,7 +290,7 @@ class Sync:
                 if device_id == mac or await self.keep(device_id, host):  # mac: not one of this app's devices
                     return
             except Exception as err:  # noqa: BLE001 - never lose the next attempts
-                log.warning("Could not save the configuration of %s yet: %r", host, err)
+                log.warning("Could not save the configuration of %s yet: %s", host, brief(err))
 
     async def check_regularly(self) -> None:
         await asyncio.sleep(20)
@@ -318,4 +327,4 @@ class Sync:
                     async with self.app["http"].post(f"http://{host}/json/state", json={"rb": True}) as response:
                         response.raise_for_status()
             except Exception as err:  # noqa: BLE001 - the others still get their turn
-                log.warning("Could not check the configuration of %s: %r", controller["name"], err)
+                log.warning("Could not check the configuration of %s: %s", controller["name"], brief(err))

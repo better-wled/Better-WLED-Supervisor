@@ -563,6 +563,79 @@ class FirmwareTest(Base):
         await self.post(f"build/{slow}")
         self.assertEqual((await self.finished(slow))["state"], "done")
 
+    async def test_home_assistant_goes_first(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device())
+        app, megabyte, used = self.client.app["firmware"], 2**20, []
+        command = app.command
+        async def record(job, *args, compilers=1, **kwargs):
+            if args[0] == "pio":
+                used.append(compilers)
+            await command(job, *args, compilers=compilers, **kwargs)
+        async def build(free, cores=4):
+            used.clear()
+            for old in (firmware.DATA / "cache/images").glob("*/image.json"):
+                old.unlink()
+            with (unittest.mock.patch.object(app, "command", record), unittest.mock.patch.object(firmware, "memory", free),
+                  unittest.mock.patch.object(firmware.os, "cpu_count", lambda: cores)):
+                await self.post(f"build/{one}")
+                return await self.finished(one)
+        self.assertEqual((await build(lambda: 8000 * megabyte))["state"], "done")
+        self.assertEqual(used, [2, 1])  # half of the processor; the last step compiles nothing
+        self.assertEqual((await build(lambda: 1000 * megabyte))["state"], "done")
+        self.assertEqual(used, [1, 1])
+        self.assertEqual((await build(lambda: 8000 * megabyte, cores=1))["state"], "done")
+        self.assertEqual(used, [1, 1])
+        job = await build(lambda: 600 * megabyte)
+        self.assertEqual((job["state"], used), ("failed", []))
+        self.assertIn("600 MB is free", job["step"])
+        # Memory runs low only with two compilers: go on with one. With one as well: stop.
+        await self.post(f"save/{one}", device(defines="SLOW"))
+        low = lambda: (100 if used else 2000) * megabyte  # noqa: E731
+        started = asyncio.get_running_loop().time()
+        job = await build(low)
+        self.assertEqual((job["state"], used), ("failed", [2, 1]))
+        self.assertIn("only 100 MB", job["step"])
+        self.assertLess(asyncio.get_running_loop().time() - started, 10)
+        await self.post(f"save/{one}", device())
+
+    async def test_build_gives_way(self):
+        job = firmware.Job("x", "x", "build")
+        await self.client.app["firmware"].command(
+            job, "sh", "-c", "cat /proc/self/oom_score_adj; nice; ionice; echo to stderr >&2", cwd=self.tmp)
+        self.assertEqual(list(job.log), ["1000", "19", "idle", "to stderr"])
+
+    async def test_progress_is_saved_by_several_threads(self):
+        app, job = self.client.app["firmware"], firmware.Job("x", "x", "build", state="running")
+        with self.assertNoLogs("better_wled.firmware", "WARNING"):
+            await asyncio.gather(*(asyncio.to_thread(app.note, job) for _ in range(50)))
+        with (unittest.mock.patch.object(firmware.os, "fsync", side_effect=OSError("full")),
+              self.assertLogs("better_wled.firmware", "WARNING")):
+            app.note(job)
+
+    async def test_interrupted_build_is_shown_after_a_restart(self):
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device(defines="SLOW"))
+        await self.post(f"build/{one}")
+        app = self.client.app["firmware"]
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if app.jobs[0].step.startswith("Building"):
+                break
+        app.jobs[0].files = 12
+        app.note(app.jobs[0])
+        again = firmware.Firmware(self.client.app, app.refresh_devices)
+        [job] = again.jobs
+        self.assertEqual((job.device, job.state), (one, "failed"))
+        self.assertIn("restarted during: Building", job.step)
+        self.assertIn("after 12 files", job.step)
+        self.assertRegex(job.step, r"least free memory seen was \d+ MB")
+        await self.post(f"cancel/{one}")
+        await self.finished(one)
+        await asyncio.sleep(0.2)
+        self.assertEqual(firmware.Firmware(self.client.app, app.refresh_devices).jobs, [])
+
     async def test_device_installed_over_usb_is_recognized_by_name(self):
         await self.post("wifi", WIFI)
         one = await self.post("save", device())

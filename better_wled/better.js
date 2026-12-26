@@ -116,6 +116,7 @@
       text("Your settings and presets stay as they are. A backup is saved first, so you can go back."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
       make("label", {}, never, " Don't ask again for this controller"),
+      ...(info.failed ? [text(`Last time: ${info.failed}`)] : []),
       alert, make("div", { className: "better-buttons" }, ...buttons),
     );
   }

@@ -11,7 +11,8 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
    save. If you like, give it a network address or a static IP.
 2. Enter your Wi-Fi details under **WiFi**, if you have not done so before.
 3. Choose **Build firmware**. The first build downloads the compilers and takes longest, on a small
-   machine possibly well over an hour.
+   machine possibly several hours. Home Assistant goes first: a build uses at most half of the processor,
+   needs 900 MB of free memory, and is stopped if memory runs low.
 4. Plug the device into your computer and choose **Install over USB**. This needs Chrome or Edge, and
    Home Assistant opened with https. If that is not possible, download the file and install it with
    [web.esphome.io](https://web.esphome.io).
@@ -42,6 +43,8 @@ it has one, no LED output, button or relay is active. Then it starts straight aw
   last time. Until then its lights stay off and it does not respond. After a power cut, this can happen
   while Home Assistant or your router is still starting.
 - **Home Assistant stops later:** the lights keep working, because a controller only asks when it starts.
+- **The controller has a PIN:** the app can only read its presets, and so save changes, after you entered the
+  PIN in its **Config**. The controller asks for it again after each restart.
 - **You replace a board:** install the same device's firmware on the new one, and it gets the old one's
   configuration.
 - **Stays on the controller:** WiFi and IP settings, so that a mistake cannot cut it off, and passwords,
