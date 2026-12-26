@@ -1,6 +1,6 @@
 # Better WLED
 
-A Home Assistant app that shows one WLED interface for all your controllers, and builds and updates
+A Home Assistant app that shows one WLED interface for all your controllers, and installs and updates
 their firmware. Pick a controller from the list in WLED's own toolbar; the rest is WLED as you know it.
 
 ## Install
@@ -26,13 +26,15 @@ Configuration tab.
 
 ## Firmware
 
-**+ New Device**, at the end of the list of controllers, builds WLED on your own Home Assistant machine:
+**+ New Device**, at the end of the list of controllers, sets up an ESP32 or ESP8266:
 
-- **New device:** enter your Wi-Fi once, add a device, choose its board, and build. Then plug
-  it into your computer and choose **Install over USB**. It connects to your Wi-Fi by itself.
-- **Updates:** when WLED releases a new version, the app offers it. **Update** builds it with your
-  settings and sends it to the controller over the network. Controllers you already have can be added
-  too.
+- **New device:** plug it into your computer and choose **Connect**. If it runs WLED already, its
+  configuration is copied. Or copy one from another WLED, or start blank. Check the form, choose
+  **Install**, and it connects to your Wi-Fi by itself.
+- **Ready-made firmware:** GitHub builds it for every board, with nothing private in it. The app downloads it
+  and adds your Wi-Fi, names and keys on your own Home Assistant machine, so an install takes about a minute.
+- **Updates:** when WLED releases a new version, the app offers it and sends it to the controller over the
+  network. Controllers you already have can be converted the same way.
 - **Two versions:** WLED's own, and Better WLED's for what this app adds to the firmware. Each has its own
   updates, so Better WLED can improve while a controller stays on its WLED version.
 - **Signed updates:** like SSH keys. Controllers only accept firmware over the network that is signed by
@@ -40,21 +42,21 @@ Configuration tab.
   exported.
 - **Small firmware:** WLED's web pages are left out, because this app shows them. That saves about 105 KB
   on the controller, which keeps one small page for WiFi setup.
-- **Your settings:** name, network address, WiFi, static IP, hotspot password, usermods and any other
-  WLED build option. LEDs and pins are not built in; set them in WLED itself.
+- **Your settings:** name, network address, WiFi, static IP and hotspot password. With usermods or
+  other WLED build options, the app builds the firmware itself. LEDs and pins are not built in; set them in WLED itself.
 - **Configuration in Home Assistant:** controllers get their LEDs, presets and other settings from Home
   Assistant when they start, before they use any pin. Without it, they use their own copy after a minute.
 
 What you need:
 
 - A fixed IP address for Home Assistant, and port 8098 on it open to your controllers.
-- 500 MB of free memory while building, better more. A build is stopped before Home Assistant runs short.
-- About 5 GB of free space. The compilers are downloaded on the first build.
+- Only for your own build options: 500 MB of free memory and about 5 GB of free space for the compilers. A
+  build is stopped before Home Assistant runs short.
 - For USB: Chrome or Edge on a computer, and Home Assistant opened with https. Otherwise, download the
   file from the app and install it with [web.esphome.io](https://web.esphome.io).
 
 Your Wi-Fi details stay on your Home Assistant machine. They are part of the app's backups, and of
-the firmware files it builds, so do not share those files.
+the firmware files you download from it, so do not share those files.
 
 ## How it works
 
@@ -62,7 +64,11 @@ the firmware files it builds, so do not share those files.
   The app uses the copy that matches a controller's firmware. If there is none, it shows the pages
   stored on the controller.
 - Settings, lights and live updates go to the selected controller through its existing API.
-- When the app builds firmware, it takes WLED's pages out of the source for its own use and puts small
+- `.github/workflows/firmware.yml` builds the ready-made firmware with the app's own code
+  (`scripts/build_firmware.py`) and publishes it as a release. It has an empty block for a device's own values,
+  which the app fills in (`better_wled/image.py`, `better_wled/trust/better_settings.h`).
+- Over USB, the browser reads the device's configuration from its storage (`better_wled/usb/storage.js`).
+- When firmware is built, the code takes WLED's pages out of the source for its own use and puts small
   stand-ins in their place (`better_wled/pages.py`).
 - Only Home Assistant can connect to the app, so it uses Home Assistant's login. The exception is port
   8098, which hands out signed configurations to controllers and nothing else (`better_wled/sync.py`,
@@ -109,8 +115,8 @@ The last command needs Node.js 20 or later.
 Better WLED is licensed under the [EUPL 1.2 or later](LICENSE), the same licence as WLED. The pages in
 `better_wled/ui` are part of [WLED](https://github.com/wled/WLED), copyright Christian Schwinne and
 WLED contributors ([licence](better_wled/ui/LICENSE)). The chip in `better_wled/icon.png` comes from
-WLED's logo; the arms and the banner were added. `better_wled/usb` is
-[ESP Web Tools](https://github.com/esphome/esp-web-tools) 10.5.2, under the
+WLED's logo; the arms and the banner were added. `better_wled/usb/esptool.js` is
+[esptool-js](https://github.com/espressif/esptool-js) 0.8.0, under the
 [Apache License 2.0](better_wled/usb/LICENSE). `better_wled/trust/micro-ecc` is
 [micro-ecc](https://github.com/kmackay/micro-ecc) 1.1, under the
 [BSD 2-Clause License](better_wled/trust/micro-ecc/LICENSE.txt).

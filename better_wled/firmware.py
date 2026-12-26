@@ -13,6 +13,7 @@ device has its own build options; then the device's own values are put into it (
 """
 
 import asyncio
+import base64
 import collections
 import configparser
 import contextlib
@@ -144,6 +145,12 @@ def clean_network(data: dict) -> dict:
     return {key: str(value) for key, value in found.items()}
 
 
+def clean_power(value: object) -> int:
+    if str(value or 0) not in map(str, (0, *POWERS)):
+        raise Invalid("Choose one of the listed values for the WiFi power.")
+    return int(value or 0)
+
+
 def clean_wifi(data: dict, old: dict) -> dict:
     """An empty password means: keep the one we have, unless the network changed."""
     ssid = text(data, "ssid", "Network name", 1, 32)
@@ -184,9 +191,6 @@ def clean_device(data: dict, old: dict) -> dict:
     ap_password = text(data, "ap_password", "Hotspot password", 8, 63)
     if not ap_password and not data.get("clear_ap_password"):
         ap_password = old.get("ap_password", "")
-    power = data.get("power") or 0
-    if str(power) not in map(str, (0, *POWERS)):
-        raise Invalid("Choose one of the listed values for the WiFi power.")
     mac = data.get("mac") or ""
     return {
         "name": name,
@@ -196,7 +200,7 @@ def clean_device(data: dict, old: dict) -> dict:
         "ap_password": ap_password,
         "usermods": " ".join(re.split(r"[\s,]+", usermods)).strip(),
         "defines": "\n".join(defines),
-        "power": int(power),
+        "power": clean_power(data.get("power")),
         "espnow": data.get("espnow") is True,
         "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
         "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
@@ -374,7 +378,7 @@ class Firmware:
         self.file = DATA / "firmware.json"
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
-                     "keys": [], "extra_key": "", "pins": {}, "address": "", "detected": ""}
+                     "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
@@ -388,6 +392,7 @@ class Firmware:
         self.running: asyncio.Task | None = None
         self.check_error = ""
         self.checked = float("-inf")
+        self.taken: dict[str, dict] = {}  # configurations read for the new device form, by a random name
         self.preparing = ""  # a WLED release whose ready-made firmware is not there yet
         self.check_lock = asyncio.Lock()
 
@@ -541,8 +546,9 @@ class Firmware:
 
     def settings(self, device_id: str, device: dict) -> bytes:
         try:
+            power = device.get("power") or self.data["defaults"]["power"]
             return image.block(
-                wifi=self.wifi(device), device=device, device_id=device_id, home=self.sync.home(),
+                wifi=self.wifi(device), device={**device, "power": power}, device_id=device_id, home=self.sync.home(),
                 keys=[(trust.der(key), trust.key_id(key)) for key in self.trusted()],
             )
         except image.BadImage as err:
@@ -551,6 +557,108 @@ class Firmware:
     def fingerprint(self, device_id: str, device: dict, tag: str) -> str:
         """Changes when the firmware would."""
         return hashlib.sha256(self.base_name(device, tag).encode() + self.settings(device_id, device)).hexdigest()
+
+    # --- Configurations for new devices --------------------------------------------------------
+
+    def take(self, files: dict[str, bytes], same: bool) -> dict:
+        """Keep a configuration for the device about to be added. The answer fills in the form.
+
+        same: it is this very device's, read over USB. Otherwise its name and address belong to another one.
+        """
+        try:
+            settings = sync.loads(files["cfg.json"], exact=True)
+            secrets_ = sync.loads(files["wsec.json"]) if "wsec.json" in files else {}
+            if not isinstance(settings["hw"]["led"], dict):
+                raise TypeError
+        except (KeyError, TypeError, ValueError):
+            raise Invalid("The configuration on it is damaged or incomplete.") from None
+
+        def get(data, *path):
+            for key in path:
+                try:
+                    data = data[key]
+                except (KeyError, IndexError, TypeError):
+                    return None
+            return data
+
+        def words(value) -> str:  # like text(), but leaves out what cannot be used
+            return value if isinstance(value, str) and value.isprintable() and "\ufffd" not in value else ""
+
+        def address(value) -> str:
+            try:
+                return ".".join(str(int(part)) for part in value) if len(value) == 4 and any(value) else ""
+            except (TypeError, ValueError):
+                return ""
+
+        plain_settings = sync.loads(files["cfg.json"])
+        net = get(plain_settings, "nw", "ins", 0) or {}
+        power = get(plain_settings, "wifi", "txpwr")
+        fields = {
+            "ssid": words(net.get("ssid")), "dns": address(get(plain_settings, "nw", "dns")),
+            "power": power if power in POWERS and power != POWERS[0] else 0,
+        }
+        wifi = {"ssid": fields["ssid"], "password": words(get(secrets_, "nw", "ins", 0, "psk"))}
+        hotspot = ""
+        if same:
+            hostname = words(get(plain_settings, "id", "mdns")).lower()
+            hotspot = words(get(secrets_, "ap", "psk"))
+            fields.update(
+                name=words(get(plain_settings, "id", "name")),
+                hostname="" if re.fullmatch(r"x|wled-[0-9a-f]{6}", hostname) else hostname,
+                ip=address(net.get("ip")), gateway=address(net.get("gw")), subnet=address(net.get("sn")),
+            )
+        token = secrets.token_hex(8)
+        self.taken = dict(list(self.taken.items())[-9:])
+        self.taken[token] = {
+            "wifi": wifi, "hotspot": hotspot if len(hotspot) >= 8 and hotspot != "wled1234" else "", "settings": settings,
+            "files": {name: content for name, content in files.items() if sync.own_file(name)},
+        }
+        try:
+            presets = len(sync.loads(files["presets.json"]).keys() - {"0"})
+        except (KeyError, ValueError, AttributeError):
+            presets = 0
+        return {
+            "token": token, "fields": fields, "password": bool(wifi["password"]),
+            "outputs": len(sync.outputs(files["cfg.json"])), "presets": presets,
+        }
+
+    def give(self, taken: dict, device_id: str, device: dict) -> None:
+        """Save a configuration as the new device's own. It gets it when it starts for the first time."""
+        settings = {**taken["settings"]}
+        settings["id"] = {**settings.get("id", {}), "name": device["name"], "mdns": device["hostname"] or "x"}
+        if device["power"] and isinstance(settings.get("wifi"), dict):
+            settings["wifi"] = {**settings["wifi"], "txpwr": device["power"]}
+        self.sync.store.save(device_id, device["mac"], {**taken["files"], "cfg.json": sync.shared_settings(settings)})
+
+    async def apply(self, old: dict, device: dict, pin: str) -> None:
+        """Bring changed values to a controller that is running. It restarts with them."""
+        controller = next((c for c in await self.controllers() if device["mac"] and c["mac"] == device["mac"]), None)
+        if not controller or not controller["ours"]:
+            return
+        change: dict = {}
+        if device["name"] != old["name"]:
+            change.setdefault("id", {})["name"] = device["name"]
+        if device["hostname"] != old["hostname"]:
+            change.setdefault("id", {})["mdns"] = device["hostname"] or "x"
+        if (power := device["power"]) != old.get("power", 0):
+            change["wifi"] = {"txpwr": power or self.data["defaults"]["power"] or POWERS[0]}
+        network = ("ip", "gateway", "subnet")
+        if any(device[key] != old.get(key, "") for key in network) or device["wifi"] != old["wifi"]:
+            parts = {key: [int(part) for part in (device[key] or "0.0.0.0").split(".")] for key in network}
+            wifi = self.wifi(device)
+            change["nw"] = {"ins": [{"ssid": wifi["ssid"], "psk": wifi["password"], "ip": parts["ip"],
+                                     "gw": parts["gateway"], "sn": parts["subnet"] if device["ip"] else [255, 255, 255, 0]}]}
+        if device["dns"] and device["dns"] != old.get("dns", ""):
+            change.setdefault("nw", {})["dns"] = [int(part) for part in device["dns"].split(".")]
+        if not change:
+            return
+        host = controller["host"]
+        await self.unlock(host, device["mac"], pin)
+        for path, body in (("cfg", change), ("state", {"rb": True})):
+            async with self.app["http"].post(f"http://{host}/json/{path}", json=body) as response:
+                response.raise_for_status()
+            await asyncio.sleep(2)  # it writes its settings a moment later
+        self.sync.changed(host)
 
     # --- Keys ----------------------------------------------------------------------------------
 
@@ -629,7 +737,7 @@ class Firmware:
             public["controller"] = controller
             saved = self.sync.store.index(device_id)
             public["configuration"] = {
-                "saved": saved and saved["saved"], **self.sync.status.get(device["mac"], {}),
+                "saved": saved and saved["saved"], "asked": self.sync.asked.get(device_id, 0), **self.sync.status.get(device["mac"], {}),
             }
             public["image"] = image and {
                 "version": image["version"], "better": image.get("better", ""), "chip": image["chip"],
@@ -649,6 +757,7 @@ class Firmware:
             "boards": release.get("boards", []),
             "check_error": self.check_error,
             "preparing": self.preparing.removeprefix("v"),
+            "defaults": self.data["defaults"],
             "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
             "devices": sorted(devices, key=lambda device: device["name"].lower()),
             "controllers": [c for c in controllers if c["mac"] not in linked],
@@ -1484,6 +1593,21 @@ async def change(request: web.Request) -> web.Response:
                 {"key": trust.private_text(key, str(body.get("passphrase") or ""))},
                 headers={"Cache-Control": "no-store"},
             )
+        if action == "take":
+            if device_id:  # from a controller on the network
+                controller = next((c for c in await firmware.controllers() if c["mac"] == device_id), None)
+                if not controller:
+                    raise Invalid("The controller is not responding.")
+                await firmware.unlock(controller["host"], device_id, str(body.get("pin") or ""))
+                same = body.get("same") is True
+                async with firmware.app["http"].get(f"http://{controller['host']}/json/cfg") as response:
+                    response.raise_for_status()
+                    settings = await response.read()
+                files = {**await firmware.sync.read(controller["host"]), "cfg.json": settings}
+            else:  # read over USB by the browser
+                same = True
+                files = {str(name): base64.b64decode(content) for name, content in body["files"].items()}
+            return web.json_response(firmware.take(files, same), headers={"Cache-Control": "no-store"})
         if action == "import-key":
             firmware.import_key(body)
         elif action == "extra-key":
@@ -1518,19 +1642,42 @@ async def change(request: web.Request) -> web.Response:
         elif device_id is not None and device_id not in devices:
             raise Invalid("This device no longer exists.")
         elif action == "wifi" and device_id is None:
+            dns = clean_network({"ip": "10.0.0.2", "gateway": "10.0.0.1", "dns": body.get("dns")})["dns"]
+            defaults = {"power": clean_power(body.get("power")), "dns": dns if body.get("dns") else ""}
             firmware.data["wifi"] = clean_wifi(body, firmware.data["wifi"])
+            firmware.data["defaults"] = defaults
         elif action == "home" and device_id is None:
             address = text(body, "address", "Address", 1, 64).strip().lower()
             if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*)?", address):
                 raise Invalid("Address must be an IP address or a host name, without http:// or a port.")
             firmware.data["address"] = address
         elif action == "save":
-            device = clean_device(body, devices.get(device_id, {}))
+            old = devices.get(device_id, {})
+            taken = firmware.taken.get(str(body.get("take") or ""))
+            if taken and not old:
+                old = {"wifi": taken["wifi"], "ap_password": taken["hotspot"]}
+            device = clean_device(body, old)
+            common = firmware.data["wifi"]
+            if device["wifi"]["ssid"] == common["ssid"] and device["wifi"]["password"] in ("", common["password"]):
+                device["wifi"] = {"ssid": "", "password": ""}
+            if any(d["mac"] and d["mac"] == device["mac"] for i, d in devices.items() if i != device_id):
+                raise Invalid("This device is in the list already. Choose Edit there.")
             if any(d["name"] == device["name"] for i, d in devices.items() if i != device_id):
                 raise Invalid("Another device already has this name.")
             if device["ip"] and any(d.get("ip") == device["ip"] for i, d in devices.items() if i != device_id):
                 raise Invalid("Another device already has this static IP.")
+            if device_id and body.get("usb") is not True:
+                try:
+                    await firmware.apply(devices[device_id], device, str(body.get("pin") or ""))
+                except PinNeeded:
+                    raise
+                except NETWORK_ERRORS as err:
+                    raise Invalid("The controller did not take the changes, so nothing was saved. Try again.") from err
+            if device["wifi"]["ssid"] and not common["ssid"]:  # the first one is everyone's
+                firmware.data["wifi"], device["wifi"] = device["wifi"], {"ssid": "", "password": ""}
             device_id = device_id or secrets.token_hex(4)
+            if taken:
+                await asyncio.to_thread(firmware.give, taken, device_id, device)
             devices[device_id] = device
         elif action == "delete" and device_id:
             await firmware.cancel(device_id)
@@ -1543,6 +1690,10 @@ async def change(request: web.Request) -> web.Response:
         elif action in ("build", "update") and device_id:
             if action == "update":
                 await firmware.unlock_for(devices[device_id]["mac"], body.get("pin"))
+            elif re.fullmatch(r"[0-9a-f]{12}", mac := str(body.get("mac") or "")):  # plugged in; maybe a new board
+                if other := next((d for i, d in devices.items() if d["mac"] == mac and i != device_id), None):
+                    raise Invalid(f"The device you connected is {other['name']}.")
+                devices[device_id]["mac"] = mac
             firmware.queue(device_id, action, body.get("keep") is True)
         elif action == "check" and device_id is None:
             await firmware.check_release(force=True)
@@ -1550,8 +1701,10 @@ async def change(request: web.Request) -> web.Response:
             raise web.HTTPNotFound
     except PinNeeded as err:
         return web.json_response({"error": str(err), "pin": True}, status=400)
-    except (Invalid, trust.BadKey, AttributeError, json.JSONDecodeError) as err:
-        message = str(err) if isinstance(err, (Invalid, trust.BadKey)) else "Unexpected request."
+    except (Invalid, trust.BadKey, AttributeError, KeyError, TypeError, ValueError, aiohttp.ClientError, TimeoutError) as err:
+        message = (str(err) if isinstance(err, (Invalid, trust.BadKey))
+                   else "The controller is not responding. Try again." if isinstance(err, (aiohttp.ClientError, TimeoutError))
+                   else "Unexpected request.")
         return web.json_response({"error": message}, status=400)
     firmware.save()
     return web.json_response({"id": device_id})
@@ -1568,15 +1721,6 @@ async def get_file(request: web.Request) -> web.StreamResponse:
     if not device or not image:
         raise web.HTTPNotFound
     headers = {"Cache-Control": "no-store"}
-    if name == "manifest.json":  # read by the USB installer
-        return web.json_response({
-            "name": device["name"],
-            "version": f"{image['version']} with Better WLED {image.get('better', '')}".removesuffix(" with Better WLED "),
-            "new_install_prompt_erase": True,
-            "builds": [{
-                "chipFamily": image["chip"], "parts": [{"path": "factory.bin", "offset": 0}]
-            }],
-        }, headers=headers)
     safe = re.sub(r"[^A-Za-z0-9]+", "-", device["name"]).strip("-") or "device"
     headers["Content-Disposition"] = f'attachment; filename="WLED_{image["version"]}_{safe}_{name}"'
     return web.FileResponse(firmware.cache / "images" / device_id / name, headers=headers)
@@ -1605,7 +1749,7 @@ def setup(app: web.Application, refresh_devices) -> None:
     app.router.add_get("/firmware/log/{id}", get_log)
     app.router.add_get("/firmware/offer/{id}", get_offer)
     app.router.add_get(r"/firmware/backups/{id:[\w-]+}.zip", get_backup)
-    app.router.add_get(r"/firmware/files/{id:\w+}/{file:manifest\.json|factory\.bin|firmware\.bin}", get_file)
+    app.router.add_get(r"/firmware/files/{id:\w+}/{file:factory\.bin|firmware\.bin}", get_file)
     app.router.add_post(r"/firmware/{action:[\w-]+}", change)
     app.router.add_post(r"/firmware/{action:\w+}/{id:[\w-]+}", change)
     app.router.add_static("/firmware/usb", HERE / "usb")

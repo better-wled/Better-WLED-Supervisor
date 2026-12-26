@@ -24,6 +24,7 @@
 		dialog { box-sizing: border-box; max-width: 500px; padding: 25px; border: 0; border-radius: 10px; background: #111; color: #fff; box-shadow: 0 4px 6px rgba(0,0,0,.3); }
 		dialog::backdrop { background: rgba(0,0,0,.7); }
 		dialog h2 { margin-top: 0; }
+		progress { width: 100%; accent-color: #28f; }
 	</style>
 </head>
 <body>
@@ -43,11 +44,13 @@
 		<div id="backups"></div>
 	</div>
 	<form id="wifi" class="sec" autocomplete="off">
-		<h3>WiFi</h3>
-		<i>Built into the firmware, so a new or erased device connects by itself. Stored only in Home Assistant.</i><br>
-		<label>Network name (SSID): <input type="text" name="ssid" maxlength="32" required></label><br>
-		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
-		<i id="wifi-set"></i>
+		<h3>Global options</h3>
+		<i>For every device that has nothing else set. Stored only in Home Assistant and in the firmware of your own devices.</i><br>
+		<label>WiFi name (SSID): <input type="text" name="ssid" maxlength="32" required></label><br>
+		<label>WiFi password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
+		<i id="wifi-set"></i><br>
+		<label>WiFi power: <select name="power"></select></label><br>
+		<label>DNS server for fixed addresses: <input type="text" name="dns" maxlength="15" placeholder="8.8.8.8" spellcheck="false"></label><br>
 		<div class="err" role="alert"></div>
 		<button type="submit">Save</button>
 	</form>
@@ -75,37 +78,68 @@
 	</div>
 </div>
 
-<form id="edit" autocomplete="off" hidden>
+<div id="start" hidden>
 	<div class="sec">
-		<div id="existing" hidden><label>Controller: <select name="mac"></select></label><br><i>Choose one you already have to update it from here.</i></div>
+		<h3>Connect over USB</h3>
+		<p>Plug the ESP into this computer. If it runs WLED already, its configuration is copied.</p>
+		<button type="button" id="start-usb">Connect</button>
+		<p id="start-usb-info" role="status"></p>
+	</div>
+	<div class="sec" id="start-copy">
+		<h3>Copy from a WLED</h3>
+		<p>Start with the LEDs, presets and settings of a controller on your network.</p>
+		<select id="copy-from" aria-label="Controller"></select><button type="button" id="copy">Copy</button>
+	</div>
+	<div class="sec">
+		<h3>Start blank</h3>
+		<p>Only your global options are filled in.</p>
+		<button type="button" id="blank">Continue</button>
+	</div>
+	<div class="err" role="alert"></div>
+</div>
+
+<form id="edit" autocomplete="off" hidden>
+	<p class="note" id="source" role="status"></p>
+	<div class="sec">
 		<label>Device Name: <input type="text" name="name" maxlength="32" required></label><br>
 		<label>Board: <select name="board" required></select></label><br>
-		<i id="board-hint">If you are not sure about an ordinary ESP32 board, choose ESP32.</i>
+		<i id="board-hint"></i>
+	</div>
+	<div class="sec">
+		<h3>WiFi</h3>
+		<label>SSID: <input type="text" name="ssid" maxlength="32"></label><br>
+		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
+		<i id="ssid-hint"></i><br>
+		<label>WiFi power: <select name="power"></select></label>
 	</div>
 	<div class="sec">
 		<h3>Network</h3>
-		<label>mDNS address: http:// <input type="text" name="hostname" maxlength="32" placeholder="wled-desk"> .local</label><br>
-		Static IP (leave at 0.0.0.0 for DHCP):<br><span class="ip" data-name="ip" data-default="0.0.0.0"></span><br>
-		Static gateway:<br><span class="ip" data-name="gateway" data-default="0.0.0.0"></span><br>
-		Static subnet mask:<br><span class="ip" data-name="subnet" data-default="255.255.255.0"></span><br>
-		DNS server address:<br><span class="ip" data-name="dns" data-default="8.8.8.8"></span><br>
-		<label>AP password: <input type="password" name="ap_password" maxlength="63" autocomplete="new-password"></label><br>
-		<i id="ap-set">For the hotspot a device opens when it cannot connect. WLED's default is wled1234.</i><br>
-		<div id="ap-clear" hidden><label>Use WLED's default AP password: <input type="checkbox" name="clear_ap_password"></label></div>
-		<label>Different WiFi: <input type="text" name="ssid" maxlength="32"></label><br>
-		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
-		<i>Only if this device uses another network than the others.</i>
+		<label>Hostname (mDNS): http:// <input type="text" name="hostname" maxlength="32" placeholder="wled-desk"> .local</label><br>
+		<label>IP address: <select name="fixed"><option value="">Automatic (DHCP)</option><option value="1">Fixed</option></select></label><br>
+		<div id="addresses">
+			Static IP:<br><span class="ip" data-name="ip" data-default="0.0.0.0"></span><br>
+			Gateway:<br><span class="ip" data-name="gateway" data-default="0.0.0.0"></span><br>
+			Subnet mask:<br><span class="ip" data-name="subnet" data-default="255.255.255.0"></span><br>
+			DNS server:<br><span class="ip" data-name="dns" data-default="8.8.8.8"></span><br>
+		</div>
 	</div>
-	<div class="sec">
-		<h3>Build</h3>
+	<details class="sec" id="advanced">
+		<summary>Advanced</summary>
+		<label>AP password: <input type="password" name="ap_password" maxlength="63" autocomplete="new-password"></label><br>
+		<i>For the hotspot a device opens when it cannot connect. WLED's default is wled1234.</i><br>
+		<div id="ap-clear" hidden><label>Use WLED's default AP password: <input type="checkbox" name="clear_ap_password"></label></div>
+		<h3>Build options</h3>
+		<i>Without these, ready-made firmware is installed within minutes. With any of them, this Home Assistant builds the firmware itself, which can take half an hour.</i><br>
+		<label>ESP-NOW Wireless: <input type="checkbox" name="espnow"></label><br>
+		<i>For WiZ remotes and syncing without WiFi. Usually not needed.</i><br>
 		<label>Usermods: <input type="text" name="usermods" placeholder="Temperature multi_relay"></label><br>
 		<i>Names from <a href="https://github.com/wled/WLED/tree/main/usermods" target="_blank" rel="noreferrer">WLED's usermods folder</a>, separated by spaces.</i><br>
-		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_DISABLE_ALEXA&#10;WLED_MAX_BUSSES=4"></textarea></label><br>
+		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_MAX_BUSSES=4"></textarea></label><br>
 		<i>One per line: NAME or NAME=VALUE.</i>
-	</div>
-	<p class="note"><i>LEDs, buttons and other hardware are not part of the firmware, and no pin is used before you set them up. Do that in WLED once the device is connected, under Config > LED & Hardware.<br>A controller keeps its own settings when it is updated. The network settings here apply to new or erased devices.</i></p>
+	</details>
+	<p class="note"><i id="edit-note"></i></p>
 	<div class="err" role="alert"></div>
-	<hr><button type="button" id="cancel-edit">Back</button><button type="submit">Save</button><button type="button" id="delete">Delete</button>
+	<hr><button type="button" id="cancel-edit">Back</button><button type="submit" id="submit">Save</button><button type="button" id="delete">Delete</button>
 </form>
 
 <dialog id="key-dialog" aria-labelledby="key-title">
@@ -135,10 +169,10 @@
 
 <dialog id="usb" aria-labelledby="usb-title">
 	<h2 id="usb-title">Install over USB</h2>
-	<p>Plug the device into this computer. For a device with other firmware on it, choose to erase it when asked. Erasing also deletes WLED settings and presets.</p>
-	<div id="usb-install"></div>
-	<p id="usb-other"></p>
-	<a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
+	<p id="usb-step" role="status"></p>
+	<progress id="usb-progress" max="1" hidden></progress>
+	<p id="usb-help"></p>
+	<button type="button" id="usb-connect">Connect</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
 </dialog>
 <div id="toast" role="status"></div>
 
@@ -160,6 +194,7 @@ async function send(action, id, body = {}) {
 
 function show(section) {
   $("list").hidden = section !== "list";
+  $("start").hidden = section !== "start";
   edit.hidden = section !== "edit";
   $("save").hidden = section !== "edit";
   $("message").hidden = true;
@@ -189,16 +224,16 @@ async function load() {
   const wanted = location.hash.match(/^#new(?:=(\w+))?$/); // from the list of controllers in WLED
   if (wanted) {
     history.replaceState(null, "", location.pathname);
-    openEdit();
-    if (wanted[1]) { edit.mac.value = wanted[1]; edit.mac.onchange(); }
+    const controller = state.controllers.find((c) => c.mac === wanted[1]);
+    if (controller) convert(controller); else openStart();
   }
-  if (edit.hidden) $("list").hidden = false;
+  if (edit.hidden && $("start").hidden) $("list").hidden = false;
   if (state.jobs.some(busy)) poll();
 }
 
 const busy = (job) => job.state === "waiting" || job.state === "running";
 
-/* While something is being built, ask only for the progress. */
+/* While something is being done, ask only for the progress. */
 function poll() {
   clearTimeout(polling);
   polling = setTimeout(async () => {
@@ -217,28 +252,51 @@ async function act(button, action, id, body) {
   button.disabled = true;
   try { await send(action, id, body); } catch (error) {
     await load();
-    if (!error.pin) return showToast(error.message, true);
-    $("pin-text").textContent = error.message;
-    $("pin-form").reset();
-    $("pin-form").onsubmit = () => act(button, action, id, { ...body, pin: $("pin-form").pin.value });
-    $("pin-dialog").showModal();
+    if (error.pin) askPin(error.message, (pin) => act(button, action, id, { ...body, pin }));
+    else showToast(error.message, true);
     return;
   }
   await load();
 }
 
+function askPin(message, then) {
+  $("pin-text").textContent = message;
+  $("pin-form").reset();
+  $("pin-form").onsubmit = () => then($("pin-form").pin.value);
+  $("pin-dialog").showModal();
+}
+
 function draw() {
   const { version, check_error, devices, jobs } = state;
-  $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", el("br"), `Latest Better WLED version: ${state.better}`, ...(check_error ? [el("br"), el("span", { className: "err", textContent: check_error })] : []));
+  $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", el("br"), `Latest Better WLED version: ${state.better}`, ...(state.preparing ? [el("br"), `WLED ${state.preparing} is out. Its Better WLED firmware is being prepared.`] : []), ...(check_error ? [el("br"), el("span", { className: "err", textContent: check_error })] : []));
   const open = new Set([...document.querySelectorAll("#devices details[open]")].map((d) => d.dataset.id));
   const focused = document.activeElement?.dataset?.key;
-  $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("div", { className: "sec", textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
+  const rows = [...devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)), ...state.controllers.map(found)];
+  $("devices").replaceChildren(...(rows.length ? rows : [el("div", { className: "sec", textContent: "No devices yet." })]));
   drawBackups();
   drawKeys();
   drawHome();
   if (focused) document.querySelector(`[data-key="${focused}"]`)?.focus();
   $("wifi-set").textContent = state.wifi.set ? "A password is saved. Leave empty to keep it." : "";
-  if (document.activeElement?.form !== wifi && !wifi.dataset.dirty) wifi.ssid.value = state.wifi.ssid;
+  if (document.activeElement?.form !== wifi && !wifi.dataset.dirty) {
+    powers(wifi.power, "WLED's default (19.5 dBm)", state.defaults.power);
+    wifi.ssid.value = state.wifi.ssid;
+    wifi.dns.value = state.defaults.dns;
+  }
+}
+
+/* A regular WLED on the network. */
+function found(controller) {
+  const install = el("button", { type: "button", textContent: "Install Better WLED" });
+  install.dataset.key = `${controller.mac}-install`;
+  install.onclick = () => convert(controller);
+  return el("div", { className: "sec" }, el("h3", { textContent: controller.name }), el("p", { textContent: `Running ${controller.ours ? "Better WLED" : "the regular WLED"} ${controller.version}.` }), install);
+}
+
+function powers(select, unset, value) {
+  const dbm = [78, 76, 74, 68, 60, 52, 44, 34, 28, 20, 8];
+  select.replaceChildren(new Option(unset, "0"), ...dbm.map((v) => new Option(`${v / 4} dBm`, v)));
+  select.value = String(value || 0);
 }
 
 function row(device, job, open) {
@@ -250,7 +308,7 @@ function row(device, job, open) {
     ? `Running the regular WLED ${controller.version}.`
     : controller
     ? `Running WLED ${controller.version} with Better WLED ${controller.better || "from before 1.7.0"}.` + (device.update ? ` WLED ${state.version} is available.` : "") + (device.better_update ? ` Better WLED ${state.better} is available.` : "")
-    : device.mac ? "Not responding." : image ? "Not installed yet, or not in the controller list yet." : "Not built yet.";
+    : device.mac ? "Not connected." : "Not installed yet.";
   const buttons = [];
   if (working) buttons.push(button("Cancel", "cancel"));
   else {
@@ -259,10 +317,9 @@ function row(device, job, open) {
       if (device.update) buttons.push(button(`Update WLED to ${state.version}`, "update"));
       if (device.better_update) buttons.push(button(`Update Better WLED to ${state.better}`, "update", { keep: true }));
     }
-    else if (controller && !image?.current) buttons.push(button("Rebuild and install", "update"));
+    else if (controller && !image?.current) buttons.push(button("Update its firmware", "update"));
     else if (controller) buttons.push(button("Install again", "update"));
-    if (image?.current) buttons.push(button("Install over USB", () => usb(device)));
-    else if (!controller) buttons.push(button("Build firmware", "build"));
+    if (!controller?.ours) buttons.push(button("Install over USB", () => openUsb(device)));
     if (controller) { const save = button("Save a copy", () => act(save, "backup", controller.mac)); buttons.push(save); }
     buttons.push(button("Edit", () => openEdit(device)));
   }
@@ -274,7 +331,7 @@ function row(device, job, open) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
     parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
     const log = el("pre", { tabIndex: 0 });
-    const details = el("details", { open: open.has(id) }, el("summary", { textContent: "Build log" }), log);
+    const details = el("details", { open: open.has(id) }, el("summary", { textContent: "Log" }), log);
     details.dataset.id = id;
     const fill = async () => { const response = await fetch(`log/${id}`); if (response.ok) { log.textContent = await response.text() || "Nothing yet."; log.scrollTop = log.scrollHeight; } };
     details.ontoggle = () => { if (details.open) fill(); };
@@ -308,54 +365,177 @@ for (const box of addresses) {
   for (let i = 1; i <= 4; i++) box.append(el("input", { type: "number", className: "s", min: 0, max: 255, required: true, ariaLabel: `${label}, part ${i}` }), i < 4 ? "." : "");
 }
 
-function openEdit(device) {
-  editing = device;
-  edit.reset();
-  edit.querySelector("[role=alert]").textContent = "";
-  $("title").textContent = device ? device.name : "New Device";
-  const chips = Map.groupBy(state.boards, (board) => board.chip || "Other");
-  edit.board.replaceChildren(new Option("Choose a board", ""), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
-  const mine = device?.controller ? [device.controller] : [];
-  const choices = [...mine, ...state.controllers];
-  $("existing").hidden = !choices.length && !device?.mac;
-  edit.mac.replaceChildren(new Option("New device", ""), ...choices.map((c) => new Option(`${c.name} (WLED ${c.version})`, c.mac)));
-  if (device?.mac && !mine.length) edit.mac.append(new Option("Current controller (not responding)", device.mac));
-  for (const key of ["name", "board", "hostname", "usermods", "defines", "mac"]) edit[key].value = device?.[key] ?? "";
-  for (const box of addresses) (device?.[box.dataset.name] || box.dataset.default).split(".").forEach((part, i) => { box.children[i].value = part; });
-  edit.ssid.value = device?.wifi.ssid ?? "";
-  $("ap-clear").hidden = !device?.has_ap_password;
-  $("delete").hidden = !device;
-  show("edit");
-  (choices.length && !device ? edit.mac : edit.name).focus();
+/* What the form is for. usb: the connected device. take: the server's name for a copied configuration.
+ * convert: a regular WLED on the network. */
+let flow = {};
+
+function openStart() {
+  leaveUsb();
+  $("title").textContent = "New Device";
+  $("start-usb-info").textContent = "";
+  $("start").querySelector("[role=alert]").textContent = "";
+  const choices = [...state.devices.map((d) => d.controller).filter(Boolean), ...state.controllers];
+  $("start-copy").hidden = !choices.length;
+  $("copy-from").replaceChildren(...choices.map((c) => new Option(c.name, c.mac)));
+  show("start");
+  loadUsb().then((module) => {
+    const reason = module.unavailable();
+    $("start-usb").disabled = Boolean(reason);
+    $("start-usb-info").textContent = reason && `${reason} You can also start blank and download the firmware as a file.`;
+  }, (error) => { $("start-usb-info").textContent = error.message; });
 }
 
-edit.mac.onchange = () => {
-  const controller = state.controllers.find((c) => c.mac === edit.mac.value);
-  if (!controller) return;
-  if (!edit.name.value) edit.name.value = controller.name;
-  const board = state.boards.find((b) => b.release === controller.release);
-  if (board) edit.board.value = board.id;
-  $("board-hint").textContent = board ? `This controller reports ${controller.release}.` : `This controller reports “${controller.release || "nothing"}”, which is not an official board. Choose the closest match.`;
+/* fields: what to fill in. device: the one being edited. */
+function openEdit(device, fields = device || {}, now = {}) {
+  editing = device;
+  flow = now;
+  edit.reset();
+  edit.querySelector("[role=alert]").textContent = "";
+  $("title").textContent = device ? device.name : now.convert ? now.convert.name : "New Device";
+  $("source").textContent = now.note || "";
+  $("source").hidden = !now.note;
+  const chips = Map.groupBy(state.boards.filter((b) => !now.usb || !b.chip || b.chip === now.usb.chip), (board) => board.chip || "Other");
+  edit.board.replaceChildren(new Option("Choose a board", ""), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
+  for (const key of ["name", "board", "hostname", "usermods", "defines"]) edit[key].value = fields[key] ?? "";
+  if (edit.board.selectedIndex < 0) edit.board.value = "";
+  $("board-hint").textContent = now.board ?? "If you are not sure about an ordinary ESP32 board, choose ESP32.";
+  edit.fixed.value = fields.ip ? "1" : "";
+  edit.fixed.onchange();
+  for (const box of addresses) (fields[box.dataset.name] || box.dataset.name === "dns" && state.defaults.dns || box.dataset.default).split(".").forEach((part, i) => { box.children[i].value = part; });
+  const ssid = device ? device.wifi.ssid : fields.ssid === state.wifi.ssid ? "" : fields.ssid;
+  edit.ssid.value = ssid ?? "";
+  edit.ssid.required = !state.wifi.ssid;
+  edit.ssid.placeholder = state.wifi.ssid;
+  edit.password.placeholder = now.password || device?.wifi.ssid ? "Saved" : "";
+  $("ssid-hint").textContent = state.wifi.ssid ? `Leave empty to use the global WiFi, ${state.wifi.ssid}.` : "It also becomes the global WiFi for your next devices.";
+  const common = state.defaults.power;
+  powers(edit.power, common ? `Global (${common / 4} dBm)` : "WLED's default (19.5 dBm)", fields.power);
+  edit.espnow.checked = Boolean(fields.espnow);
+  $("advanced").open = Boolean(fields.espnow || fields.usermods || fields.defines);
+  $("ap-clear").hidden = !device?.has_ap_password;
+  $("delete").hidden = !device || Boolean(now.usb);
+  $("edit-note").textContent = device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board or a build option also needs an update."
+    : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that.";
+  $("submit").textContent = $("save").textContent = now.usb || now.convert || !device ? "Install" : "Save";
+  show("edit");
+  edit.name.focus();
+}
+edit.fixed.onchange = () => {
+  $("addresses").hidden = !edit.fixed.value;
+  for (const input of $("addresses").querySelectorAll("input")) input.disabled = !edit.fixed.value;
 };
 
-edit.onsubmit = async (event) => {
-  event.preventDefault();
-  const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "mac", "ap_password"].map((key) => [key, edit[key].value]));
+/* A regular WLED on the network: fill in what it has now. */
+async function convert(controller, pin) {
+  const board = state.boards.find((b) => b.release === controller.release);
+  let fields = {};
+  try { ({ fields } = await send("take", controller.mac, { same: true, pin })); } catch (error) {
+    if (error.pin) return askPin(error.message, (entered) => convert(controller, entered));
+    return showToast(error.message, true);
+  }
+  openEdit(undefined, { ...fields, name: fields.name || controller.name, board: board?.id }, {
+    convert: controller,
+    note: "Filled in from the controller. Its LEDs, presets and other settings are copied to Home Assistant when you install."
+      + (fields.ssid && fields.ssid !== state.wifi.ssid ? " Enter the WiFi password: a controller does not give it out." : ""),
+    board: board ? `This controller reports ${controller.release}.` : `This controller reports “${controller.release || "nothing"}”, which is not an official board. Choose the closest match.`,
+  });
+}
+
+$("blank").onclick = () => openEdit(undefined, {}, {});
+
+$("copy").onclick = () => copyFrom($("copy-from").value);
+async function copyFrom(mac, pin) {
+  const alert = $("start").querySelector("[role=alert]"), name = $("copy-from").selectedOptions[0].textContent;
+  alert.textContent = "";
+  $("copy").disabled = true;
+  try {
+    const { token, fields, outputs, presets } = await send("take", mac, { pin });
+    openEdit(undefined, fields, { take: token, note: `Copied from ${name}: ${contents(outputs, presets)}. Give the new device its own name.`
+      + (fields.ssid && fields.ssid !== state.wifi.ssid ? " Enter the WiFi password: a controller does not give it out." : "") });
+  } catch (error) {
+    if (error.pin) askPin(error.message, (entered) => copyFrom(mac, entered));
+    else alert.textContent = error.message;
+  } finally { $("copy").disabled = false; }
+}
+const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const contents = (outputs, presets) => `${count(outputs, "LED output")}, ${count(presets, "preset")} and all other settings`;
+
+$("start-usb").onclick = async () => {
+  const info = $("start-usb-info");
+  $("start-usb").disabled = true;
+  let usb;
+  try {
+    usb = await (await loadUsb()).Device.choose();
+    if (!usb) return;
+    info.textContent = "Connecting…";
+    await usb.connect();
+    const known = state.devices.find((d) => d.mac === usb.mac);
+    const board = `Found: ${usb.chip} with ${usb.flash} MB of memory${usb.psram ? ` and ${usb.psram} MB PSRAM` : ""}.`;
+    if (known?.configuration.saved) {
+      openEdit(known, known, { usb, board, note: "You have this device already. Its LEDs, presets and other settings are in Home Assistant, and it gets them back after installing." });
+      return;
+    }
+    info.textContent = "Reading its configuration…";
+    let taken, problem = "";
+    try {
+      const files = await usb.configuration();
+      if (files) taken = await send("take", null, { files: Object.fromEntries(Object.entries(files).map(([name, content]) => [name, base64(content)])) });
+    } catch (error) { problem = error.message; }
+    if ($("start").hidden) { usb.close(); return; } // they went back
+    const fields = known || { ...taken?.fields, board: usb.board };
+    openEdit(known, fields, {
+      usb, board, take: taken?.token, password: taken?.password,
+      note: taken ? `Copied from the device: ${contents(taken.outputs, taken.presets)}.`
+        : problem ? `Its configuration could not be read (${problem}). Installing erases it, so go back and try again if you need it.`
+        : "There is no WLED configuration on this device, so it starts blank.",
+    });
+  } catch (error) {
+    info.textContent = error.message;
+    usb?.close();
+  } finally { $("start-usb").disabled = false; }
+};
+function base64(bytes) {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 8192) text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(text);
+}
+
+edit.onsubmit = (event) => { event.preventDefault(); submit(); };
+async function submit(pin) {
+  const alert = edit.querySelector("[role=alert]"), now = flow, buttons = [$("submit"), $("save")];
+  const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "ap_password", "power"].map((key) => [key, edit[key].value]));
+  body.espnow = edit.espnow.checked;
   body.clear_ap_password = edit.clear_ap_password.checked;
   body.wifi = { ssid: edit.ssid.value, password: edit.password.value };
-  for (const box of addresses) body[box.dataset.name] = [...box.children].map((part) => part.value).join(".");
-  try { await send("save", editing?.id, body); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }
-  close();
-};
-function close() { $("title").textContent = "Firmware"; show("list"); load(); }
+  body.mac = now.usb?.mac || now.convert?.mac || editing?.mac || "";
+  for (const box of addresses) body[box.dataset.name] = edit.fixed.value ? [...box.children].map((part) => part.value).join(".") : "";
+  Object.assign(body, { take: now.take, usb: Boolean(now.usb), pin });
+  alert.textContent = "";
+  for (const button of buttons) button.disabled = true;
+  try {
+    const { id } = await send("save", editing?.id, body);
+    if (now.convert) await send("update", id).catch((error) => showToast(error.message, true));
+    const install = now.usb || !now.convert && !editing;
+    flow = {};
+    $("title").textContent = "Firmware";
+    show("list");
+    await load();
+    if (install) openUsb(state.devices.find((d) => d.id === id), now.usb);
+  } catch (error) {
+    if (error.pin) askPin(error.message, submit);
+    else alert.textContent = error.message;
+  } finally { for (const button of buttons) button.disabled = false; }
+}
+function leaveUsb() { flow.usb?.close(); flow = {}; }
+function close() { leaveUsb(); $("title").textContent = "Firmware"; show("list"); load(); }
 $("cancel-edit").onclick = close;
-$("back").onclick = () => { if (edit.hidden) location.href = "../"; else close(); };
+$("back").onclick = () => { if (edit.hidden && $("start").hidden) location.href = "../"; else close(); };
 $("delete").onclick = async () => {
   if (!confirm(`Delete ${editing.name} and its firmware from this list? The device itself is not changed.`)) return;
   try { await send("delete", editing.id); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }
   close();
 };
-$("add").onclick = () => openEdit();
+$("add").onclick = openStart;
 $("check").onclick = (event) => act(event.target, "check").finally(() => { event.target.disabled = false; });
 
 wifi.oninput = () => { wifi.dataset.dirty = "1"; };
@@ -363,11 +543,11 @@ wifi.onsubmit = async (event) => {
   event.preventDefault();
   const alert = wifi.querySelector("[role=alert]");
   alert.textContent = "";
-  try { await send("wifi", null, { ssid: wifi.ssid.value, password: wifi.password.value }); } catch (error) { alert.textContent = error.message; return; }
+  try { await send("wifi", null, { ssid: wifi.ssid.value, password: wifi.password.value, power: wifi.power.value, dns: wifi.dns.value.trim() }); } catch (error) { alert.textContent = error.message; return; }
   delete wifi.dataset.dirty;
   wifi.password.value = "";
   await load();
-  showToast("WiFi saved.");
+  showToast("Global options saved.");
 };
 
 /* --- Configuration --- */
@@ -455,26 +635,120 @@ keyForm.onsubmit = async (event) => {
 };
 
 /* --- USB: runs in this browser, so the device is plugged into this computer --- */
-async function usb(device) {
-  const files = `files/${device.id}`;
-  const place = $("usb-install"), other = $("usb-other");
-  place.replaceChildren();
-  $("usb-file").href = `${files}/factory.bin`;
-  if (!isSecureContext) other.textContent = "The browser only allows USB when Home Assistant is opened with https. Open it that way, for example through Home Assistant Cloud, or download the file and install it at web.esphome.io in Chrome or Edge.";
-  else if (!("serial" in navigator)) other.textContent = "This browser cannot use USB. Open Home Assistant in Chrome or Edge on a computer, or download the file and install it at web.esphome.io.";
-  else {
-    other.textContent = "If the device does not show up, try another cable; many only charge. Some boards need the BOOT button held while connecting.";
-    try { await import("./usb/install-button.js"); } catch { other.textContent = "The USB installer did not load. Reload the page to try again."; }
-    const button = el("esp-web-install-button");
-    button.manifest = `${files}/manifest.json`;
-    button.append(el("button", { slot: "activate", type: "button", textContent: "Connect" }));
-    place.append(button);
-  }
+let usbModule;
+function loadUsb() {
+  usbModule ??= import("./usb/device.js").catch(() => { usbModule = undefined; throw new Error("The USB installer did not load. Reload the page to try again."); });
+  return usbModule;
+}
+
+let installing; // the device the dialog is about, and what is connected
+function openUsb(device, connected) {
+  installing = { id: device.id, name: device.name, board: device.board, usb: connected };
+  $("usb-title").textContent = `Install ${device.name}`;
+  $("usb-file").hidden = true;
+  $("usb-progress").hidden = true;
+  $("usb-help").textContent = "";
+  $("usb-connect").hidden = Boolean(connected);
+  $("usb-connect").textContent = "Connect";
   $("usb").showModal();
+  if (connected) return install(installing);
+  $("usb-step").textContent = "Plug the device into this computer. Everything on it is erased.";
+  const job = installing;
+  loadUsb().then((module) => {
+    const reason = module.unavailable();
+    if (!reason || job !== installing) return;
+    $("usb-connect").hidden = true;
+    $("usb-step").textContent = "Preparing the firmware…";
+    prepare(job).then(() => {
+      if (job !== installing) return;
+      $("usb-step").textContent = "The firmware is ready.";
+      $("usb-help").textContent = `${reason} Or download the file and install it at web.esphome.io in Chrome or Edge.`;
+      $("usb-file").href = `files/${job.id}/factory.bin`;
+      $("usb-file").hidden = false;
+    }).catch((error) => { if (job === installing) $("usb-step").textContent = error.message; });
+  }, (error) => { $("usb-step").textContent = error.message; });
+}
+
+/* Until the firmware of this device is there. */
+async function prepare(job) {
+  const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
+  await send("build", job.id, { mac: job.usb?.mac });
+  for (;;) {
+    let work;
+    try { work = (await (await fetch("jobs")).json()).find((j) => j.device === job.id); } catch { /* ask again */ }
+    if (work?.state === "done") break;
+    if (work && !busy(work)) throw new Error(work.step);
+    if (work) step(`${work.step}…${work.files ? ` ${work.files} files, ${Math.floor(work.seconds / 60)} minutes` : ""}`);
+    await new Promise((done) => setTimeout(done, 1000));
+  }
+  await load();
+}
+
+$("usb-connect").onclick = async () => {
+  const job = installing;
+  $("usb-connect").disabled = true;
+  try {
+    const usb = await (await loadUsb()).Device.choose();
+    if (!usb) return;
+    $("usb-step").textContent = "Connecting…";
+    await usb.connect();
+    if (job !== installing) return usb.close();
+    job.usb = usb;
+    const chip = state.boards.find((b) => b.id === job.board)?.chip;
+    if (chip && chip !== usb.chip) {
+      await usb.close();
+      throw new Error(`This is an ${usb.chip}, but the firmware is for an ${chip}. Choose another board under Edit, or connect another device.`);
+    }
+    $("usb-connect").hidden = true;
+    await install(job);
+  } catch (error) { $("usb-step").textContent = error.message; }
+  finally { $("usb-connect").disabled = false; }
+};
+
+async function install(job) {
+  const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
+  const { usb } = job, bar = $("usb-progress");
+  try {
+    step("Preparing the firmware…");
+    await prepare(job);
+    const response = await fetch(`files/${job.id}/factory.bin`);
+    if (!response.ok) throw new Error("The firmware could not be loaded. Try again.");
+    const firmware = new Uint8Array(await response.arrayBuffer());
+    if (job !== installing) return;
+    const before = state.devices.find((d) => d.id === job.id).configuration.asked;
+    job.writing = true;
+    $("usb-close").disabled = true;
+    bar.removeAttribute("value");
+    bar.hidden = false;
+    step("Erasing…");
+    await usb.install(firmware, (part) => { bar.value = part; step(`Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`); });
+    bar.hidden = true;
+    job.writing = false;
+    $("usb-close").disabled = false;
+    await usb.close();
+    step("Installed. It restarts and connects to your WiFi…");
+    for (let tries = 0; tries < 45 && job === installing; tries++) {
+      await new Promise((done) => setTimeout(done, 2000));
+      try {
+        const now = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
+        if (now?.configuration.asked !== before) { step(`Done. ${job.name} is connected and has its configuration.`); await load(); return; }
+      } catch { /* ask again */ }
+    }
+    step("Installed, but it has not reached Home Assistant yet. Check the WiFi name and password under Edit, and that it is in range.");
+  } catch (error) {
+    bar.hidden = true;
+    step(job.writing ? `Installing stopped: ${error.message} Unplug the device, plug it in again and retry.` : error.message);
+    job.writing = false;
+    $("usb-close").disabled = false;
+    await usb.close();
+    if (job === installing) { $("usb-connect").textContent = "Try again"; $("usb-connect").hidden = false; }
+  }
 }
 $("usb-close").onclick = () => $("usb").close();
+$("usb").oncancel = (event) => { if (installing?.writing) event.preventDefault(); };
+$("usb").onclose = () => { if (!installing?.writing) installing?.usb?.close(); installing = undefined; load(); };
 
-document.addEventListener("visibilitychange", () => { if (!document.hidden && edit.hidden && state) load(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("list").hidden && state) load(); });
 load();
 </script>
 </body>

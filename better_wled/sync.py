@@ -130,6 +130,7 @@ class Sync:
         # A controller has one challenge at a time, so only one of: updating, reading and confirming.
         self.lock = asyncio.Lock()
         self.restoring: set[str] = set()  # devices that still have the configuration from before a restore
+        self.asked: dict[str, float] = {}  # by device: when it last came for its configuration
         self.status: dict[str, dict] = {}  # by MAC address: what a controller said about its configuration
         self.port: int | None = PORT or 8098
         self.listening = 0
@@ -183,6 +184,7 @@ class Sync:
         signature = await asyncio.to_thread(
             trust.sign, key, mac, nonce, text.encode(), trust.CONFIGURATION
         )
+        self.asked[device_id] = time.time()
         log.info("%s asked for its configuration: %s", self.firmware.data["devices"][device_id]["name"],
                  "nothing saved yet" if not index
                  else "unchanged" if request.query.get("have") == index["revision"] else "sent")

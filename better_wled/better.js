@@ -134,10 +134,10 @@
     const overlay = dialog(
       install ? "✨ Install Better WLED?" : info.kind === "better" ? "✨ New Better WLED version" : "✨ New WLED version",
       text(info.kind === "better"
-        ? `${info.name} runs ${now}. Version ${info.better} can be built and installed over WiFi. WLED itself stays at ${info.version}.`
+        ? `${info.name} runs ${now}. Version ${info.better} can be installed over WiFi. WLED itself stays at ${info.version}.`
         : install
-        ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over WiFi.`
-        : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over WiFi.`),
+        ? `${info.name} runs the regular WLED ${info.version}. Better WLED can install version ${info.latest} over WiFi.`
+        : `${info.name} runs WLED ${info.version}. Better WLED can install version ${info.latest} over WiFi.`),
       ...(both ? [text(`Better WLED ${info.better} is also available; the controller has ${now}. A new WLED version always comes with it, or you can update only Better WLED and stay on WLED ${info.version}.`)] : []),
       text("Your settings and presets are copied to Home Assistant first, and stay as they are."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),

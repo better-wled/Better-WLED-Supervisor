@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import functools
 import gzip
 import hashlib
@@ -469,8 +470,6 @@ class FirmwareTest(Base):
         new = (await self.state())["devices"][0]["id"]
         await self.post(f"build/{new}")
         self.assertEqual((await self.finished(new))["state"], "done")
-        manifest = await (await self.client.get(f"/firmware/files/{new}/manifest.json")).json()
-        self.assertEqual(manifest["builds"][0]["chipFamily"], "ESP32")
         factory = await (await self.client.get(f"/firmware/files/{new}/factory.bin")).read()
         self.assertEqual(factory[0x1000:0x1004], b"BOOT")
         self.assertEqual(factory[0x10000], 0xE9)
@@ -583,6 +582,124 @@ class FirmwareTest(Base):
         folder = f"firmware-{tag}-{firmware.BETTER_VERSION}"
         self.ready.update({f"{folder}/esp32dev.zip": archive.getvalue(), f"{folder}/boards.json": b"[]"})
         shutil.rmtree(firmware.DATA / "cache")
+
+    COPIED = {
+        "cfg.json": {
+            "id": {"name": "Attic", "mdns": "attic"}, "hw": {"led": {"ins": [{"pin": [16], "len": 30}]}},
+            "nw": {"ins": [{"ssid": "Attic net", "pskl": 10, "ip": [10, 9, 8, 7], "gw": [10, 9, 8, 1],
+                            "sn": [255, 255, 255, 0]}], "dns": [9, 9, 9, 9]},
+            "ap": {"ssid": "WLED-AP", "pskl": 9}, "wifi": {"txpwr": 60},
+        },
+        "wsec.json": {"nw": {"ins": [{"psk": "attic pass"}]}, "ap": {"psk": "attic-hotspot"}},
+        "presets.json": {"0": {}, "1": {"n": "Warm"}},
+        "bkp.cfg.json": {},
+    }
+
+    async def take(self, path="take", **body):
+        response = await self.client.post(f"/firmware/{path}", json=body)
+        return response.status, await response.json()
+
+    def over_usb(self, **files):
+        return {name: base64.b64encode(json.dumps(content).encode()).decode()
+                for name, content in {**self.COPIED, **files}.items()}
+
+    async def test_configuration_read_over_usb(self):
+        status, taken = await self.take(files=self.over_usb())
+        self.assertEqual(status, 200)
+        self.assertEqual(taken["fields"], {
+            "ssid": "Attic net", "dns": "9.9.9.9", "power": 60, "name": "Attic", "hostname": "attic",
+            "ip": "10.9.8.7", "gateway": "10.9.8.1", "subnet": "255.255.255.0",
+        })
+        self.assertEqual((taken["outputs"], taken["presets"], taken["password"]), (1, 1, True))
+        self.assertNotIn("attic pass", json.dumps(taken))  # the browser has it already, but nothing should show it
+        form = device(**{**taken["fields"], "name": "Loft"}, mac="a1b2c3d4e5f6", usb=True, take=taken["token"],
+                      wifi={"ssid": "Attic net", "password": ""})
+        new = await self.post("save", form)
+        app = self.client.app["firmware"]
+        saved = app.data["devices"][new]
+        self.assertEqual(app.data["wifi"], {"ssid": "Attic net", "password": "attic pass"})  # the first is everyone's
+        self.assertEqual((saved["wifi"]["ssid"], saved["ap_password"], saved["mac"]), ("", "attic-hotspot", "a1b2c3d4e5f6"))
+        index = app.sync.store.index(new)
+        self.assertEqual(set(index["files"]), {"cfg.json", "presets.json"})
+        settings = json.loads(app.sync.store.file(new, index["files"]["cfg.json"]["sha"]))
+        self.assertEqual((settings["id"], settings["hw"]), ({"name": "Loft", "mdns": "attic"}, self.COPIED["cfg.json"]["hw"]))
+        self.assertFalse({"nw", "ap"} & settings.keys())
+        self.assertIn("already", await self.post("save", {**form, "name": "Other", "ip": ""}, status=400))
+        await self.post(f"build/{new}", {"mac": "a1b2c3d4e5f6"})
+        await self.finished(new)
+        content, _ = self.settings_in(new)
+        for value in (b"Attic net\0", b"attic pass\0", b"attic-hotspot\0", b"Loft\0"):
+            self.assertIn(value, content)
+
+        # A new board for the same device, and one that belongs to another.
+        await self.post(f"build/{new}", {"mac": "a1b2c3000000"})
+        await self.finished(new)
+        self.assertEqual(app.data["devices"][new]["mac"], "a1b2c3000000")
+        other = await self.post("save", device(name="Other"))
+        self.assertIn("Loft", await self.post(f"build/{other}", {"mac": "a1b2c3000000"}, status=400))
+
+    async def test_odd_configurations(self):
+        for files in ({"cfg.json": "eA=="}, {}, {"cfg.json": "!"}, [], {"cfg.json": 5}):
+            self.assertEqual((await self.take(files=files))[0], 400, files)
+        odd = {**self.COPIED["cfg.json"], "id": {"name": 5, "mdns": "WLED-c3d4e5"}, "wifi": {"txpwr": 33},
+               "nw": {"ins": [], "dns": [1, 2]}}
+        status, taken = await self.take(files=self.over_usb(**{"cfg.json": odd, "wsec.json": {}, "presets.json": []}))
+        self.assertEqual(status, 200)
+        self.assertEqual(set(taken["fields"].values()), {"", 0})
+        self.assertEqual((taken["presets"], taken["password"]), (0, False))
+
+    async def test_configuration_of_another_wled(self):
+        await self.state()
+        mac = self.wled.info["mac"]
+        self.wled.config = self.COPIED["cfg.json"]
+        _, taken = await self.take(f"take/{mac}")
+        self.assertEqual(taken["fields"], {"ssid": "Attic net", "dns": "9.9.9.9", "power": 60})
+        self.assertFalse(taken["password"])
+        _, taken = await self.take(f"take/{mac}", same=True)
+        self.assertEqual(taken["fields"]["ip"], "10.9.8.7")
+        self.wled.pin, self.wled.locked = "1234", True
+        status, answer = await self.take(f"take/{mac}")
+        self.assertEqual((status, answer["pin"]), (400, True))
+        self.assertEqual((await self.take(f"take/{mac}", pin="1234"))[0], 200)
+        self.assertEqual((await self.take("take/000000000000"))[0], 400)
+
+    async def test_global_options(self):
+        await self.post("wifi", {**WIFI, "power": "44", "dns": "9.9.9.9"})
+        self.assertEqual((await self.state())["defaults"], {"power": 44, "dns": "9.9.9.9"})
+        for wrong in ({"power": "45"}, {"dns": "nine"}):
+            await self.post("wifi", {**WIFI, **wrong}, status=400)
+        self.assertEqual((await self.state())["defaults"], {"power": 44, "dns": "9.9.9.9"})
+        one, two = await self.post("save", device()), await self.post("save", device(name="Two", power=8))
+        app = self.client.app["firmware"]
+        self.assertNotEqual(app.settings("x", app.data["devices"][one]), app.settings("x", {**app.data["devices"][one], "power": 8}))
+        self.assertEqual(app.settings("x", app.data["devices"][one]), app.settings("x", {**app.data["devices"][one], "power": 44}))
+        self.assertEqual(app.data["devices"][two]["power"], 8)
+        # The same WiFi entered at a device stays the global one.
+        await self.post(f"save/{one}", device(wifi=WIFI))
+        self.assertEqual(app.data["devices"][one]["wifi"]["ssid"], "")
+
+    async def test_changes_reach_the_controller(self):
+        await self.post("wifi", WIFI)
+        await self.state()
+        mac = self.wled.info["mac"]
+        one = await self.post("save", device(mac=mac))
+        sent = lambda: [json.loads(body) for path, _, body in self.wled.requests if path == "POST /json/cfg"]
+        await self.post(f"save/{one}", device(mac=mac, name="Desk 2"))
+        self.assertEqual(sent(), [])  # the regular WLED keeps its own settings until it is converted
+        self.wled.info["repo"] = firmware.OWN_BUILD
+        change = device(mac=mac, name="Desk 3", hostname="desk", power=44, ip="10.0.0.9", gateway="10.0.0.1")
+        self.wled.pin, self.wled.locked = "1234", True
+        await self.post(f"save/{one}", change, status=400)
+        self.assertEqual((await self.state())["devices"][0]["name"], "Desk 2")  # nothing is saved without the PIN
+        await self.post(f"save/{one}", {**change, "pin": "1234"})
+        self.assertEqual(sent(), [{
+            "id": {"name": "Desk 3", "mdns": "desk"}, "wifi": {"txpwr": 44},
+            "nw": {"ins": [{"ssid": WIFI["ssid"], "psk": WIFI["password"], "ip": [10, 0, 0, 9], "gw": [10, 0, 0, 1],
+                            "sn": [255, 255, 255, 0]}], "dns": [8, 8, 8, 8]},
+        }])
+        self.assertTrue(any(json.loads(body or b"{}").get("rb") for path, _, body in self.wled.requests if path == "POST /json/state"))
+        await self.post(f"save/{one}", change)
+        self.assertEqual(len(sent()), 1)  # nothing changed
 
     async def test_ready_made_firmware(self):
         await self.publish()

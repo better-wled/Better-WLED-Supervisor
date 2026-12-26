@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.9.0
+
+- Much faster installs: the firmware for every board is ready-made on GitHub. The app downloads it and adds
+  your WiFi, name and keys on this Home Assistant, which takes about a minute instead of half an hour.
+  Nothing private leaves your Home Assistant. Only devices with their own build options are still built here
+- New setup for devices: connect the ESP over USB and its configuration is copied from it, copy one from
+  another WLED, or start blank. Then **Install** does the rest and tells you when the device is connected
+- One short form: name, board, WiFi, WiFi power, hostname and IP address. The rest is under **Advanced**
+- WiFi, WiFi power and DNS server can be set once for all devices, under **Global options**
+- Changes to a device are sent to the controller over the network; it does not need new firmware for them
+- MQTT, Alexa and Philips Hue are no longer in the firmware, because Home Assistant does these jobs.
+  ESP-NOW is a build option
+- Regular WLED controllers on your network are listed with **Install Better WLED**
+
 ## 1.8.0
 
 - Fixed: an update of a controller with a PIN failed at the end of a long build, because WLED locks itself

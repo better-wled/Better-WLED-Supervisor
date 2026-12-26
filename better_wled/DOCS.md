@@ -7,18 +7,31 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
 
 ## Set up a new device
 
-1. Choose **+ New Device** in the list of controllers. Give it a name, choose its board and
-   save. If you like, give it a network address or a static IP.
-2. Enter your Wi-Fi details under **WiFi**, if you have not done so before.
-3. Choose **Build firmware**. The first build downloads the compilers and takes longest, on a small
-   machine possibly several hours. Home Assistant goes first: a build uses at most half of the processor,
-   needs 500 MB of free memory, and is stopped if memory runs low.
-4. Plug the device into your computer and choose **Install over USB**. This needs Chrome or Edge, and
-   Home Assistant opened with https. If that is not possible, download the file and install it with
-   [web.esphome.io](https://web.esphome.io).
-5. Add the device to Home Assistant's WLED integration when it is discovered.
-6. Open it in this app and set up its LEDs under **Config > LED & Hardware**. Until then, it uses no pins
-   at all.
+Choose **+ New Device** in the list of controllers, and one of these:
+
+- **Connect over USB:** plug the ESP into your computer and choose **Connect**. The app finds out which
+  board it is. If it runs WLED, its configuration is copied: LEDs, presets, WiFi, name and address.
+- **Copy from a WLED:** starts with the LEDs, presets and settings of a controller on your network.
+- **Start blank:** only your global options are filled in.
+
+Check the form and choose **Install**. The app downloads the firmware, adds your settings and writes it to the
+device, which takes about a minute. It tells you when the device is connected. Then add the device to Home
+Assistant's WLED integration when it is discovered. Without a copied configuration, set up its LEDs under
+**Config > LED & Hardware**. Until then, it uses no pins at all.
+
+USB needs Chrome or Edge on a computer, and Home Assistant opened with https. If that is not possible,
+start blank or copy from a WLED, choose **Install**, download the file and install it with
+[web.esphome.io](https://web.esphome.io).
+
+**Global options**, below your devices, are used by every device that has nothing else set: WiFi, WiFi power
+and the DNS server. If there are none yet, the WiFi of your first device becomes the global one.
+
+### Build options
+
+Ready-made firmware fits nearly everyone. Under **Advanced** you can add ESP-NOW, usermods and other build
+options. The app then builds the firmware on Home Assistant itself. The first time it downloads
+the compilers, which takes about 5 GB and, on a small machine, possibly hours. Home Assistant goes first: a build uses at most half of
+the processor, needs 500 MB of free memory, and is stopped if memory runs low.
 
 ## Update a controller
 
@@ -26,9 +39,12 @@ To install Better WLED on a controller you already have, open it and choose **In
 of controllers. The app also offers this by itself.
 
 Open a controller that runs the regular WLED or an older version, and the app offers to install the
-latest one. **Install** copies the settings and presets, builds the firmware and sends it over the network.
-The controller keeps its settings and presets, so changes to WiFi or IP settings in this app only
-apply to new or erased devices.
+latest one. **Install** copies the settings and presets, downloads the firmware and sends it over the network.
+The controller keeps its settings and presets.
+
+To change a controller's name, WiFi or address, choose **Edit** on the Firmware page. The controller gets the
+change over the network and restarts. If a new WiFi password is wrong, it opens its own hotspot, where you can
+correct it.
 
 ## Two versions, two kinds of updates
 
@@ -38,7 +54,7 @@ A controller with Better WLED has two versions, which **Info** and the Firmware 
 - **Better WLED version:** what this app adds to the firmware, such as signed updates and getting the
   configuration from Home Assistant. The app offers an update when that part changes. WLED stays at the version it has.
 
-If both are available, you can update both, or only Better WLED. A new WLED version is always built with the
+If both are available, you can update both, or only Better WLED. A new WLED version always comes with the
 latest Better WLED. The Better WLED version is the version of the app that last changed the firmware, so it can
 be lower than the version of the app itself.
 
@@ -57,10 +73,10 @@ it has one, no LED output, button or relay is active. Then it starts straight aw
 - **Home Assistant stops later:** the lights keep working, because a controller only asks when it starts.
 - **The controller has a PIN:** the app asks for it when it needs it, and saves it in Home Assistant.
   To save changes it unlocks the controller for a moment, and locks it again.
-- **You replace a board:** install the same device's firmware on the new one, and it gets the old one's
+- **You replace a board:** choose **Install over USB** at the device and connect the new one. It gets the old one's
   configuration.
 - **Stays on the controller:** WiFi and IP settings, so that a mistake cannot cut it off, and passwords,
-  which WLED does not hand out. Enter an MQTT password again after replacing a board.
+  which WLED does not hand out.
 
 ### What your network needs
 
@@ -80,8 +96,8 @@ Only what a controller needs to get on your network: its name, network address (
 and hotspot password, Home Assistant's address and the public keys it trusts, plus any usermods and build
 options you add. LEDs, pins and everything else come from Home Assistant.
 
-It leaves out WLED's web pages, because this app shows them. That saves about 105 KB
-on the controller. Lights, presets, schedules, buttons, Home Assistant's integration and other apps that
+It leaves out WLED's web pages, because this app shows them, which saves about 105 KB on the controller. It also
+leaves out MQTT, Alexa and Philips Hue, because Home Assistant does these jobs. Lights, presets, schedules, buttons, Home Assistant's integration and other apps that
 use WLED's API work as before.
 
 If you open the controller's own address, you get one small page with on/off, WiFi setup and restart.
@@ -146,7 +162,7 @@ For controllers that are not in the integration, add a name and an IP address un
 ## Good to know
 
 - The app has WLED's interface for the firmware versions listed in the changelog. A controller with
-  another version shows its own pages, if it has them. When the app builds a newer version, it also adds
+  another version shows its own pages, if it has them. When the app installs a newer version, it also adds
   the interface for it.
 - For controllers with the regular WLED, the firmware update page comes from the controller itself.
 - If a controller is not responding, check that it is on and that its IP address has not changed.
