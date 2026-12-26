@@ -190,6 +190,41 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.names(), ["Desk in HA"])
         await self.post("hide/unknown", status=400)
 
+    async def test_address_from_the_cable(self):
+        self.enterContext(unittest.mock.patch.object(firmware, "REACH_WAITS", (0, 0.05)))
+        self.installed()
+        for wrong in ({"mac": MAC, "host": "evil"}, {"mac": "x", "host": "10.0.0.1"}, {}):
+            await self.post("found/one", wrong, status=400)
+        # In the dropdown even if this app cannot reach it.
+        with unittest.mock.patch.object(self.firmware, "is_device", return_value=False):
+            self.assertIn("cannot reach it", await self.post("found/one", {"mac": MAC, "host": "192.0.2.7"}))
+        self.assertEqual((await self.names(), self.ha.entries), (["Attic"], {}))
+        self.firmware.data["hidden"] = [MAC]  # taken out before, and now installed again
+        with unittest.mock.patch.object(firmware.ipaddress, "IPv4Address", str):  # the fake has a port
+            self.assertIn("and Home Assistant", await self.post("found/one", {"mac": MAC, "host": self.host}))
+        self.assertEqual((await self.names(), self.ha.entries), (["Desk in HA"], {MAC: self.host}))
+        self.assertEqual(self.firmware.data["devices"]["one"]["mac"], MAC)
+
+    async def test_clear_removed(self):
+        await self.post("add", {"host": self.host})
+        [listed] = (await self.dropdown())["listed"]
+        await self.post(f"hide/{listed['id']}")
+        self.assertEqual(len((await self.dropdown())["listed"]), 1)
+        await self.post("clear-removed")
+        self.assertEqual(((await self.dropdown())["listed"], await self.names()), ([], []))
+        await self.post("add", {"host": self.host})  # it can still be added again
+        self.assertEqual(await self.names(), ["Desk in HA"])
+        await self.post(f"hide/{listed['id']}")
+        self.assertEqual(len((await self.dropdown())["listed"]), 1)
+
+    async def test_one_backup_of_each(self):
+        folder = firmware.DATA / "backups"
+        folder.mkdir()
+        for name in (f"{MAC}-20260101000000", f"{MAC}-20260301000000", f"{MAC}-20260201000000", "112233445566-20250101000000"):
+            (folder / f"{name}.zip").write_bytes(b"")
+        firmware.prune_backups()
+        self.assertEqual({path.stem for path in folder.iterdir()}, {f"{MAC}-20260301000000", "112233445566-20250101000000"})
+
     async def test_removed_device_still_gets_care(self):
         self.installed(mac=MAC)
         await self.starts()

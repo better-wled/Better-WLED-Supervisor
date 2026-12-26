@@ -14,6 +14,17 @@
     .better-pick p { max-width: 100%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     .better-pick p::after { content: " ▾"; }
     .better-pick select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; font-size: 16px; color: #eee; background: #222; }
+    .better-pick .better-new { background-color: #1b4f7f; color: #fff; }
+    @supports (appearance: base-select) { /* elsewhere, some systems draw the list themselves, without the colour */
+      .better-pick select, .better-pick select::picker(select) { appearance: base-select; }
+      .better-pick select::picker(select) { min-width: 200px; max-height: 70vh; margin-top: 4px; padding: 6px; border: 1px solid #444; border-radius: 12px; background: #222; color: #eee; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
+      .better-pick option { padding: 10px 12px; border-radius: 8px; font: 16px Verdana, sans-serif; }
+      .better-pick option::checkmark { display: none; }
+      .better-pick option:hover, .better-pick option:focus { background-color: #444; outline: none; }
+      .better-pick option:checked { background-color: #383838; }
+      .better-pick .better-new { margin-top: 6px; }
+      .better-pick .better-new:hover, .better-pick .better-new:focus { background-color: #2a6eac; }
+    }
     @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) { .better-pick { float: none; flex-direction: row; gap: 8px; max-width: none; min-height: 44px; padding: 4px 12px; } .better-icon { margin: 0; } }
     .better-logo { position: relative; width: max-content; max-width: 100%; margin: 0 auto; }
@@ -39,7 +50,7 @@
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
     if (document.activeElement === select && select.options.length) return; // do not change an open list
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
-    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), new Option("+ New Device", "+"), new Option("Add or Remove", "-"));
+    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
     select.value = devices.some((device) => device.id === id) ? id : "";
     label.textContent = select.selectedOptions[0].text;
@@ -48,7 +59,6 @@
   select.onchange = () => {
     if (select.value === "!") { select.value = id; ask(true); return; }
     if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
-    if (select.value === "-") { location.href = `${root}/firmware/#dropdown`; return; }
     if (!select.value) return;
     localStorage.setItem(SELECTED, select.value);
     label.textContent = select.selectedOptions[0].text;

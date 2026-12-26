@@ -62,7 +62,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
 BETTER_VERSION = "1.9.0"
-KEEP_BACKUPS = 5
+KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 6 * 3600
 FREE_SPACE = 5 * 1024**3
 # Home Assistant runs on the same machine and always goes first. In bytes:
@@ -86,6 +86,7 @@ CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3"}
 TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NOT_NOW = 24 * 3600  # how long "Not now" lasts
 HOST = re.compile(r"[\w.-]+(:\d+)?")
+REACH_WAITS = (0, 2, 3, 5, 5)  # seconds; it just connected, and gets its configuration first
 LOCATE_WAITS = (4, 6, 10, 20, 40, 60)  # seconds; a controller asks for its configuration before it can answer itself
 CONNECT_WITHIN = 150  # seconds, after a change of the WiFi
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
@@ -407,7 +408,7 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
-                     "added": [], "hidden": [], "unsent": {}, "address": "", "detected": ""}
+                     "added": [], "hidden": [], "cleared": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
@@ -422,6 +423,7 @@ class Firmware:
         self.check_error = ""
         self.checked = float("-inf")
         self.taken: dict[str, dict] = {}  # configurations read for the new device form, by a random name
+        self.integrating = asyncio.Lock()
         self.locating: dict[str, asyncio.Task] = {}  # by device
         self.preparing = ""  # a WLED release whose ready-made firmware is not there yet
         self.check_lock = asyncio.Lock()
@@ -636,6 +638,10 @@ class Firmware:
 
     async def integrate(self) -> str:
         """Add new controllers to Home Assistant's WLED integration. Returns the last problem."""
+        async with self.integrating:
+            return await self.integrate_pending()
+
+    async def integrate_pending(self) -> str:
         problem = ""
         for entry in [e for e in self.data["added"] if e["pending"]]:
             try:
@@ -650,6 +656,29 @@ class Firmware:
             problem = reason or problem
         return problem
 
+    async def found(self, device_id: str, mac: str, address: str) -> str:
+        """A device said over USB where it is on the network. Returns what to say about it."""
+        host, mac = str(ipaddress.IPv4Address(address)), home.clean_mac(mac)
+        device = self.data["devices"][device_id]
+        if not mac or self.key(mac) not in (mac, device_id):
+            raise Invalid("Unexpected request.")
+        device["mac"] = mac
+        self.unhide(host, mac)
+        for wait in REACH_WAITS:
+            await asyncio.sleep(wait)
+            if reached := await self.is_device(host, device_id, mac):
+                break
+        self.remember(device["name"], host, mac, pending=True)
+        if not reached:
+            return (f"{device['name']} is online at {host} and in the dropdown, but Home Assistant cannot reach it there. "
+                    "Check that your router or firewall lets Home Assistant connect to it. Better WLED keeps trying.")
+        problem = await self.integrate()
+        return f"Done. {device['name']} is online at {host} and in the dropdown" + (f". {problem}" if problem else " and Home Assistant.")
+
+    def unhide(self, *keys: str) -> None:
+        for name in ("hidden", "cleared"):
+            self.data[name] = [key for key in self.data[name] if key not in keys]
+
     async def add_controller(self, address: object) -> str:
         """Someone entered an address. Returns what to say about it."""
         host = re.sub(r"^https?://", "", str(address or "").strip()).strip("/")
@@ -662,7 +691,7 @@ class Firmware:
                 raise ValueError("not WLED")
         except (*NETWORK_ERRORS, TypeError):
             raise Invalid(f"No WLED controller answers at {host}.") from None
-        self.data["hidden"] = [key for key in self.data["hidden"] if key not in (host, mac)]
+        self.unhide(host, mac)
         await self.refresh_devices(self.app)
         existing = next((d for d in self.app["devices"].values() if d.mac == mac or d.host == host), None)
         if existing and existing.home and existing.host == host:
@@ -673,8 +702,8 @@ class Firmware:
 
     def show(self, device, visible: bool) -> None:
         """Put a controller in the dropdown, or take it out."""
-        data, keys = self.data, {device.host, device.mac}
-        data["hidden"] = [key for key in data["hidden"] if key not in keys]
+        data = self.data
+        self.unhide(device.host, device.mac)
         if visible:
             return
         only_added = not device.home and any(entry["mac"] == device.mac for entry in data["added"])
@@ -687,6 +716,7 @@ class Firmware:
         online = {controller["id"] for controller in controllers}
         devices = sorted(self.app["devices"].values(), key=lambda device: device.name.lower())
         macs, hosts = {device.mac for device in devices}, {device.host for device in devices}
+        devices = [d for d in devices if not (d.hidden and {d.mac, d.host} & set(self.data["cleared"]))]
         return {
             "listed": [{"id": d.id, "name": d.name, "host": d.host, "home": d.home, "hidden": d.hidden,
                         "online": d.id in online} for d in devices],
@@ -1648,8 +1678,7 @@ class Firmware:
                 for name, content in files.items():
                     archive.writestr(f"files/{name}", content)
             temporary.replace(target)
-            for old in sorted(folder.glob(f"{controller['mac']}-*.zip"))[:-KEEP_BACKUPS]:
-                old.unlink()
+            prune_backups()
 
         await asyncio.to_thread(write)
         job.step = "Settings and presets saved"
@@ -1830,6 +1859,16 @@ class Firmware:
         return key
 
 
+def prune_backups() -> None:
+    """Keep only the latest of each controller."""
+    by_mac = collections.defaultdict(list)
+    for path in sorted((DATA / "backups").glob("*.zip")):
+        by_mac[path.stem[:12]].append(path)
+    for paths in by_mac.values():
+        for old in paths[:-KEEP_BACKUPS]:
+            old.unlink()
+
+
 def chip_name(info: dict) -> str:
     chip = str(info.get("arch", "")).upper()
     # The classic chip is reported as "esp32" or by model, such as "ESP32-D0WDQ6".
@@ -1978,6 +2017,11 @@ async def change(request: web.Request) -> web.Response:
             firmware.backup_path(device_id).unlink()
         elif action == "cancel" and device_id:
             await firmware.cancel(device_id)
+        elif action == "clear-removed" and device_id is None:
+            firmware.data["cleared"] = list(firmware.data["hidden"])
+        elif action == "found" and device_id in devices:
+            message = await firmware.found(device_id, body.get("mac"), str(body.get("host")))
+            return web.json_response({"message": message})
         elif action == "add" and device_id is None:
             message = await firmware.add_controller(body.get("host"))
             await firmware.refresh_devices(firmware.app)
@@ -2143,6 +2187,7 @@ async def get_file(request: web.Request) -> web.StreamResponse:
 def setup(app: web.Application, refresh_devices) -> None:
     async def background(app: web.Application):
         app["firmware"] = firmware = Firmware(app, refresh_devices)
+        await asyncio.to_thread(prune_backups)
         await firmware.sync.detect()
         serving = firmware.sync.serve(app)
         await anext(serving)

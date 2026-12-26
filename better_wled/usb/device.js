@@ -12,6 +12,31 @@ const BOARDS = {
     : flash >= 8 ? (psram >= 8 ? "esp32s3dev_8MB_opi" : psram ? "esp32s3dev_8MB_qspi" : "esp32s3dev_8MB_none")
     : psram ? "esp32s3_4M_qspi" : "esp32s3_4M_none",
 };
+/* "Where are you on the network?" as in improv-wifi.com/serial, which WLED understands. */
+const HEAD = [..."IMPROV"].map((c) => c.charCodeAt(0)).concat(1);
+const packet = (type, data) => { const bytes = [...HEAD, type, data.length, ...data]; return Uint8Array.from([...bytes, bytes.reduce((a, b) => a + b) & 255]); };
+const ASK = packet(3, [2, 0]);
+const ESPRESSIF = 0x303a;
+
+/* The complete packets in what was received, between anything else the device prints; and what is left. */
+export function answers(received) {
+  const found = [];
+  let at = 0;
+  while (at + 10 <= received.length) {
+    if (!HEAD.every((byte, i) => received[at + i] === byte)) { at++; continue; }
+    const end = at + 9 + received[at + 8];
+    if (end >= received.length) break;
+    if ((received.slice(at, end).reduce((a, b) => a + b, 0) & 255) !== received[end]) { at++; continue; }
+    const type = received[at + 7], data = received.slice(at + 9, end);
+    if (type === 1) found.push({ state: data[0] });
+    if (type === 4 && data[0] <= 2) {
+      const ip = /^http:\/\/(\d+(?:\.\d+){3})$/.exec(String.fromCharCode(...data.slice(3, 3 + data[2])))?.[1];
+      if (ip && ip !== "0.0.0.0") found.push({ ip });
+    }
+    at = end + 1;
+  }
+  return { found, rest: received.slice(at) };
+}
 const quiet = { clean() {}, write() {}, writeLine() {} };
 
 /* Why USB cannot be used here, or nothing. */
@@ -32,7 +57,7 @@ export class Device {
     }
   }
 
-  constructor(port) { this.transport = new Transport(port); }
+  constructor(port) { this.port = port; this.transport = new Transport(port); }
 
   async connect() {
     this.loader = new ESPLoader({ transport: this.transport, baudrate: 460800, romBaudrate: 115200, terminal: quiet });
@@ -67,6 +92,53 @@ export class Device {
       eraseAll: true, compress: true, reportProgress: (_, written, total) => progress(written / total),
     });
     await this.loader.after("hard_reset");
+  }
+
+  /* After installing: wait until WLED says over the cable that it is on the network. Its address, or "" if
+     waiting() ended it. Chips with USB of their own disappear for a moment when they restart. */
+  async address(waiting) {
+    const { usbVendorId } = this.port.getInfo?.() || {};
+    while (waiting()) {
+      const again = usbVendorId === ESPRESSIF && navigator.serial?.getPorts
+        ? (await navigator.serial.getPorts()).filter((port) => port !== this.port && port.getInfo().usbVendorId === ESPRESSIF) : [];
+      for (const port of [this.port, ...again]) {
+        try { await port.open({ baudRate: 115200 }); } catch { continue; }
+        try {
+          const ip = await this.ask(port, waiting);
+          if (ip) return ip;
+        } catch { /* it was unplugged or restarted */ } finally { await port.close().catch(() => {}); }
+      }
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+    return "";
+  }
+
+  async ask(port, waiting) {
+    await port.setSignals({ dataTerminalReady: false, requestToSend: false }).catch(() => {}); // let it run
+    const reader = port.readable.getReader(), writer = port.writable.getWriter();
+    let ip = "", ended = false, received = [];
+    const listening = (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        const { found, rest } = answers([...received, ...value]);
+        received = rest.slice(-300);
+        ip = found.find((answer) => answer.ip)?.ip || ip;
+        if (ip) return;
+      }
+    })().finally(() => { ended = true; });
+    listening.catch(() => {});
+    try {
+      while (!ip && !ended && waiting()) {
+        await writer.write(ASK);
+        for (let i = 0; i < 10 && !ip && !ended && waiting(); i++) await new Promise((done) => setTimeout(done, 200));
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+      writer.releaseLock();
+    }
+    return ip;
   }
 
   async close() { try { await this.transport.disconnect(); } catch { /* it was unplugged */ } }

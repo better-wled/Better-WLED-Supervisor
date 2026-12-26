@@ -159,7 +159,7 @@ async def refresh_devices(app: web.Application) -> None:
     options = json.loads(OPTIONS.read_text()) if OPTIONS.exists() else {}
     listed = [{"name": entry["name"], "host": entry["host"], "mac": ""} for entry in options.get("devices", [])]
     try:
-        app["discovered"], app["nearby"] = await home.discover()
+        app["discovered"][:], app["nearby"][:] = await home.discover()
     except (*CONTROLLER_ERRORS, KeyError, TypeError) as err:
         log.warning("Could not get controllers from Home Assistant: %r", err)
     data = app["firmware"].data if "firmware" in app else {"added": [], "hidden": [], "devices": {}}

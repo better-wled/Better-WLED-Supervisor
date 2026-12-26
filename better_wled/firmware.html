@@ -63,7 +63,7 @@
 	</form>
 	<div class="sec">
 		<h3>Backups</h3>
-		<i>Copies of settings and presets, saved before every update. The last five of each controller are kept. Passwords are not included.</i>
+		<i>Copies of settings and presets, saved before every update. The last one of each controller is kept. Passwords are not included.</i>
 		<div id="backups"></div>
 	</div>
 	<form id="home" class="sec" autocomplete="off">
@@ -648,7 +648,7 @@ function drawDropdown() {
   const visible = listed.filter((d) => !d.hidden), hidden = listed.filter((d) => d.hidden);
   $("listed").replaceChildren(
     ...(visible.length ? visible.map((d) => line(d.name, about(d), button("Remove", d.id, () => send("hide", d.id)), ...(d.home || !d.online ? [] : [button("Add to Home Assistant", d.id, () => send("integrate", d.id))]))) : [el("p", { textContent: "None yet." })]),
-    ...(hidden.length ? [el("h3", { textContent: "Removed" }), ...hidden.map((d) => line(d.name, about(d), button("Put back", d.id, () => send("show", d.id))))] : []));
+    ...(hidden.length ? [el("h3", { textContent: "Removed" }), button("Clear removed", "removed", () => send("clear-removed")), ...hidden.map((d) => line(d.name, about(d), button("Put back", d.id, () => send("show", d.id))))] : []));
   $("nearby").replaceChildren(...(nearby.length ? [el("h3", { textContent: "Found on your network" }), ...nearby.map((d) => line(d.name, `${d.host}.`, button("Add", d.mac, () => send("add", null, { host: d.host }))))] : []));
 }
 dropdown.onsubmit = async (event) => {
@@ -819,6 +819,39 @@ $("usb-connect").onclick = async () => {
   finally { $("usb-connect").disabled = false; }
 };
 
+/* Wait until the new device is on the network, and add it. It says so over the cable; or this app hears from it. */
+async function online(job, before) {
+  const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
+  const started = Date.now(), seconds = () => (Date.now() - started) / 1000;
+  let over = false;
+  const waiting = () => !over && job === installing && seconds() < 240;
+  step("Installed. Waiting for it to connect to your WiFi. Keep it plugged in.");
+  const cable = job.usb.address(waiting).catch(() => "");
+  let ip = "", asked = false;
+  cable.then((found) => { ip = found; });
+  try {
+    while (waiting() && !ip) {
+      await new Promise((done) => setTimeout(done, 1000));
+      if (ip) break;
+      try {
+        const now = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
+        asked ||= now?.configuration.asked !== before;
+        if (asked && now?.controller) { step(`Done. ${job.name} is online at ${now.controller.host} and in the dropdown.`); await load(); return; }
+      } catch { /* ask again */ }
+      if (seconds() > 60 && !asked) step("Still waiting for it to connect to your WiFi. Check that the WiFi name and password are right and that it is in range.");
+    }
+    if (job !== installing) return;
+    if (ip) {
+      step(`Online at ${ip}. Adding it to the dropdown and Home Assistant…`);
+      const { message } = await send("found", job.id, { mac: job.usb.mac, host: ip });
+      step(message);
+      await load();
+    } else step(asked
+      ? `${job.name} is connected and has its configuration, but this app cannot reach it. Look up its IP address in your router and add it under Controllers in the dropdown.`
+      : "It did not connect to your WiFi. Check the WiFi name and password under Edit, and that it is in range. It is added by itself when it connects later.");
+  } finally { over = true; await cable; }
+}
+
 async function install(job) {
   const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
   const { usb } = job, bar = $("usb-progress");
@@ -840,18 +873,7 @@ async function install(job) {
     job.writing = false;
     $("usb-close").disabled = false;
     await usb.close();
-    step("Installed. It restarts and connects to your WiFi…");
-    let asked = false;
-    for (let tries = 0; tries < 60 && job === installing; tries++) {
-      await new Promise((done) => setTimeout(done, 2000));
-      try {
-        const now = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
-        if (now?.configuration.asked !== before && !asked) { asked = true; step("Connected. Adding it to your controllers…"); }
-        if (asked && now?.controller) { step(`Done. ${job.name} is connected at ${now.controller.host} and in the dropdown.`); await load(); return; }
-      } catch { /* ask again */ }
-    }
-    if (asked) { step(`${job.name} is connected and has its configuration, but this app cannot reach it. Look up its IP address in your router and add it under Controllers in the dropdown.`); return; }
-    step("Installed, but it has not reached Home Assistant yet. Check the WiFi name and password under Edit, and that it is in range.");
+    await online(job, before);
   } catch (error) {
     bar.hidden = true;
     step(job.writing ? `Installing stopped: ${error.message} Unplug the device, plug it in again and retry.` : error.message);

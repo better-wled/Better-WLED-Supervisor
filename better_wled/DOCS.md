@@ -15,7 +15,8 @@ Choose **+ New Device** in the list of controllers, and one of these:
 - **Start blank:** only your global options are filled in.
 
 Check the form and choose **Install**. The app downloads the firmware, adds your settings and writes it to the
-device, which takes about a minute. It tells you when the device is connected. The device is then in the
+device, which takes about a minute. Keep the device plugged in: it says over the cable when it is on your
+network and at which IP address, from DHCP or fixed. The app then adds it, so that it is in the
 dropdown and in Home Assistant's WLED integration. Without a copied configuration, set up its LEDs under
 **Config > LED & Hardware**. Until then, it uses no pins at all.
 
@@ -167,8 +168,9 @@ If the controller refuses the update, unlock it in its own **Config > Security &
 
 ## Backups
 
-Backups are listed below your devices: choose **+ New Device**, then **Back**. The last five of each
-controller are kept, and **Restore** puts one back.
+Backups are listed below your devices: choose **+ New Device**, then **Back**. The last one of each
+controller is kept, and **Restore** puts it back. Every update replaces it, so download it first if you want to
+keep it.
 
 A backup has the settings and presets, not the firmware. When you restore one from the regular WLED, the app
 downloads that official version again.
@@ -176,12 +178,13 @@ Passwords are not in a backup, because the controller does not hand them over.
 
 ## The controllers in the dropdown
 
-Choose **Add or Remove** in the dropdown:
+On the Firmware page, under **Controllers in the dropdown**:
 
 - **Add** a WLED by its IP address, or one that Home Assistant found on your network. It is added to Home
   Assistant's WLED integration too.
 - **Remove** only takes it out of the dropdown. Home Assistant keeps it, and the app still keeps the
-  configuration of a controller with Better WLED. **Put back** undoes it.
+  configuration of a controller with Better WLED. **Put back** undoes it, and **Clear removed**
+  empties the list of removed ones.
 
 New devices are added when they first connect. If you delete one from the WLED integration later, the app does
 not add it there again until you choose **Add to Home Assistant**.

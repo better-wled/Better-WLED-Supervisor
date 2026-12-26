@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.13.0
+
+- After installing over USB, the app waits until the device is online: the device says its IP address over the
+  cable, whether it comes from DHCP or is fixed. It is then added to the dropdown and Home Assistant
+- Only the last backup of each controller is kept. Older ones are deleted when the app starts
+- **+ New Device** stands out in the dropdown, and **Add or Remove** is gone from it. That is still on the
+  Firmware page, under **Controllers in the dropdown**
+- **Clear removed** empties the list of controllers that you took out of the dropdown
+
 ## 1.12.0
 
 - After a change of the global options, this Home Assistant's address or the keys, the app offers to reflash

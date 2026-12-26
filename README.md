@@ -22,7 +22,7 @@ Home Assistant builds the app on your device, so the first install can take a fe
 64-bit system (aarch64 or amd64).
 
 Controllers in Home Assistant's WLED integration appear by themselves, and so do new devices. Add others with
-**Add or Remove** in the dropdown.
+on the Firmware page.
 
 ## Firmware
 
