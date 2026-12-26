@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta content="width=device-width, initial-scale=1.0" name="viewport">
+	<meta name="color-scheme" content="dark">
+	<title>WLED</title>
+	<link rel="stylesheet" href="style.css">
+	<style>
+		body { max-width: 520px; margin: 0 auto; }
+		button { display: block; width: calc(100% - 40px); margin: 2vh auto 0; }
+	</style>
+	<script>
+		function api(body) {
+			return fetch("/json/si", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)})
+			.then(r => r.json()).then(j => {
+				document.getElementById("n").textContent = j.info.name;
+				document.getElementById("v").textContent = "WLED " + j.info.ver + " is " + (j.state.on ? "on" : "off");
+			}).catch(() => {});
+		}
+	</script>
+</head>
+<body onload="api({v:true})">
+<h2 id="n">WLED</h2>
+<p id="v"></p>
+<p>Open this controller in Home Assistant, in the Better WLED app.</p>
+<button type="button" onclick="api({on:'t',v:true})">On / Off</button>
+<button type="button" onclick="location.href='/settings/wifi'">WiFi Setup</button>
+<button type="button" onclick="location.href='/reset'">Restart</button>
+</body>
+</html>

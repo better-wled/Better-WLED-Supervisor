@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+
+- Firmware from this app no longer contains WLED's web pages, which saves about 105 KB on the
+  controller. The app shows them instead. The controller keeps one small page with on/off, WiFi setup
+  and restart, for when Home Assistant is not available
+- The app's own screens now look like WLED's settings
+- To get this on a controller that already has firmware from this app, install it once more
+
 ## 1.3.0
 
 - Controllers with firmware from this app only accept firmware signed with a key they trust, like SSH

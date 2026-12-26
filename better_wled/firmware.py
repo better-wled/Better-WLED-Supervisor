@@ -1,6 +1,7 @@
 """Builds WLED on this machine and installs it over USB (from the browser) or over the network.
 
 /data/firmware.json      Wi-Fi details, the private keys and the devices to build for
+/data/ui                 WLED's pages, for versions that did not come with the app
 /data/backups            saved settings and firmware, one zip file each
 /data/cache/source       WLED at the version being built
 /data/cache/platformio   compilers
@@ -28,6 +29,7 @@ import zipfile
 import aiohttp
 from aiohttp import web
 
+import pages
 import trust
 
 log = logging.getLogger("better_wled.firmware")
@@ -206,6 +208,18 @@ TRUST_CODE = {
         path.read_text()
     for path in sorted((HERE / "trust").rglob("*.*"))
 }
+
+
+PAGES_VERSION = hashlib.sha256(json.dumps(pages.REPLACED).encode()).hexdigest()
+
+
+def ui_folder(version: str) -> pathlib.Path | None:
+    """WLED's pages for a version: those that came with the app, or taken from a build here."""
+    if re.fullmatch(r"\d[\w.-]*", version):
+        for folder in (HERE / "ui", DATA / "ui"):
+            if (folder / version / "index.htm").is_file():
+                return folder / version
+    return None
 
 
 def write_changed(path: pathlib.Path, text: str) -> None:
@@ -437,7 +451,7 @@ class Firmware:
         """Changes when the firmware would."""
         return hashlib.sha256(
             f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}\n{DEFAULTS}"
-            f"\n{TRUST_CODE}\n{trust.header(self.trusted())}".encode()
+            f"\n{TRUST_CODE}\n{PAGES_VERSION}\n{trust.header(self.trusted())}".encode()
         ).hexdigest()
 
     # --- Keys ----------------------------------------------------------------------------------
@@ -669,11 +683,9 @@ class Firmware:
                 f"https://github.com/{WLED_REPO}.git", str(source), cwd=self.cache,
             )
             await self.command(job, "git", "remote", "set-url", "origin", ORIGIN, cwd=source)
-            # Build the web pages now. If the first compile did it, PlatformIO would notice new source
-            # files afterwards and throw the finished firmware away.
             await self.command(job, "npm", "ci", "--no-audit", "--no-fund", cwd=source)
-            await self.command(job, "npm", "run", "build", cwd=source)
             marker.write_text(tag)
+        await self.prepare_pages(job, source, tag)
 
         wifi = self.wifi(device)
         fingerprint = self.fingerprint(device, tag)
@@ -693,6 +705,28 @@ class Firmware:
         await asyncio.to_thread(
             self.collect, job.device, source / ".pio/build" / device["board"] / environment, tag, wifi, fingerprint, keys
         )
+
+    async def prepare_pages(self, job: Job, source: pathlib.Path, tag: str) -> None:
+        """Keep WLED's pages for this app, and leave them out of the firmware."""
+        done = source / ".better-wled-pages"
+        if done.exists() and done.read_text() == PAGES_VERSION:
+            return
+        done.unlink(missing_ok=True)
+        await self.command(job, "git", "checkout", "--quiet", "--", "wled00/data", cwd=source)
+        version = tag.removeprefix("v")
+        try:
+            if not ui_folder(version):
+                await self.command(job, "npm", "run", "build", "--", "--force", cwd=source)
+                temporary = DATA / "ui" / f"{version}.tmp"
+                await asyncio.to_thread(pages.extract, source, temporary)
+                temporary.rename(DATA / "ui" / version)
+            pages.strip(source)
+        except pages.Changed as err:
+            raise Failed(f"{err}. Better WLED needs an update.") from None
+        # Pack the pages now. If the first compile did it, PlatformIO would notice new source files
+        # afterwards and throw the finished firmware away.
+        await self.command(job, "npm", "run", "build", "--", "--force", cwd=source)
+        done.write_text(PAGES_VERSION)
 
     def collect(
         self, device_id: str, built: pathlib.Path, tag: str, wifi: dict, fingerprint: str,
@@ -1038,6 +1072,12 @@ async def show_page(request: web.Request) -> web.Response:
     )
 
 
+async def show_style(request: web.Request) -> web.Response:
+    """WLED's own style, from its newest version here, so that these pages look the same."""
+    newest = max((HERE / "ui").glob("*/style.css"), key=lambda path: version_key(path.parent.name))
+    return web.FileResponse(newest, headers={"Cache-Control": "no-cache"})
+
+
 async def get_state(request: web.Request) -> web.Response:
     return web.json_response(await request.app["firmware"].state())
 
@@ -1190,6 +1230,7 @@ def setup(app: web.Application, refresh_devices) -> None:
     app.cleanup_ctx.append(background)
     app.router.add_get("/firmware/", show_page)
     app.router.add_get("/firmware/state", get_state)
+    app.router.add_get("/firmware/style.css", show_style)
     app.router.add_get("/firmware/jobs", get_jobs)
     app.router.add_get("/firmware/log/{id}", get_log)
     app.router.add_get("/firmware/offer/{id}", get_offer)

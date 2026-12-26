@@ -1,4 +1,5 @@
 import asyncio
+import gzip
 import json
 import os
 import pathlib
@@ -16,6 +17,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
 import firmware  # noqa: E402
+import pages  # noqa: E402
 import trust  # noqa: E402
 from fake_wled import FakeWLED  # noqa: E402
 
@@ -35,7 +37,7 @@ GIT = """#!/bin/sh
 for to; do :; done
 mkdir -p "$to/wled00"; echo "-DWLED_USE_MY_CONFIG" > "$to/platformio.ini"
 echo "WLED_GLOBAL bool otaSameSubnet  _INIT(true);  // comment" > "$to/wled00/wled.h"
-cp "$SOURCES"/* "$to/wled00/"
+cp -r "{SOURCES}"/* "$to/wled00/"
 """
 # The lines of WLED's source that are changed.
 SOURCES = {
@@ -52,7 +54,7 @@ static void createEditHandler();
     "wled.cpp": "  if (aOtaEnabled) ArduinoOTA.begin();\n",
 }
 NPM = """#!/bin/sh
-[ "$1" = run ] && touch wled00/html_ui.h
+[ "$1" = run ] && cat wled00/pages.h wled00/data/index.htm > wled00/html_ui.h
 exit 0
 """
 PIO = """#!/usr/bin/env python3
@@ -78,6 +80,21 @@ def device(**changes):
     return {"name": "Desk", "board": "esp32dev", "outputs": [], **changes}
 
 
+def write_sources(folder: pathlib.Path) -> None:
+    """The parts of WLED's wled00 folder that the app touches."""
+    folder.mkdir()
+    for name, text in SOURCES.items():
+        (folder / name).write_text(text)
+    for name in pages.REPLACED:
+        path = folder / "data" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"WLED's {name}")
+    (folder / "pages.h").write_text("".join(
+        f"const uint8_t {name}[] PROGMEM = {{{','.join(map(hex, gzip.compress(file.encode())))}}};\n"
+        for name, file in pages.FILES.items()
+    ))
+
+
 class FirmwareTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -87,10 +104,8 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
             (tools / name).write_text(script)
             (tools / name).chmod(0o755)
         sources = self.tmp / "sources"
-        sources.mkdir()
-        for name, text in SOURCES.items():
-            (sources / name).write_text(text)
-        git = (tools / "git").read_text().replace("$SOURCES", str(sources))
+        write_sources(sources)
+        git = (tools / "git").read_text().replace("{SOURCES}", str(sources))
         (tools / "git").write_text(git)
         self.enterContext(unittest.mock.patch.dict(
             os.environ, {"PATH": f"{tools}:{os.environ['PATH']}", "SUPERVISOR_TOKEN": "secret"}
@@ -439,6 +454,27 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("private key", await self.post("extra-key", {"key": exported}, status=400))
         await self.post("import-key", {"key": exported, "passphrase": "phrase"})
         self.assertEqual((await self.state())["keys"], keys)
+
+    async def test_pages_move_from_the_firmware_to_the_app(self):
+        self.latest = "v16.2.0"
+        await self.post("check")
+        self.assertIsNone(firmware.ui_folder("16.2.0"))
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device())
+        await self.post(f"build/{one}")
+        self.assertEqual((await self.finished(one))["state"], "done")
+        self.assertEqual((firmware.ui_folder("16.2.0") / "index.htm").read_text(), "index.htm")
+        source = firmware.DATA / "cache/source/wled00"
+        self.assertEqual((source / "data/index.htm").read_text(), pages.RESCUE)
+        self.assertIn(pages.RESCUE, (source / "html_ui.h").read_text())
+        for name in pages.REPLACED:
+            self.assertNotIn("WLED's", (source / "data" / name).read_text())
+        # The app now has the interface for a controller with that version.
+        self.wled.info.update(ver="16.2.0", repo="better-wled/Better-WLED")
+        [listed] = await (await self.client.get("/devices")).json()
+        self.assertIn("index.htm", await (await self.client.get(f"/d/{listed['id']}/")).text())
+        style = await self.client.get("/firmware/style.css")
+        self.assertIn("Verdana", await style.text())
 
     async def test_failed_build_and_cancel(self):
         await self.post("wifi", WIFI)

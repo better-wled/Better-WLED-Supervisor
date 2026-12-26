@@ -81,6 +81,15 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
     async def test_update_page_always_comes_from_the_controller(self):
         self.assertIn("own /update", await self.text(f"{self.desk}/update"))
 
+    async def test_better_wleds_firmware_has_no_pages(self):
+        self.wled.info["repo"] = "better-wled/Better-WLED"
+        response = await self.client.get(f"{self.desk}/update", allow_redirects=False)
+        self.assertEqual(response.headers["Location"], f"{INGRESS}/firmware/")
+        self.old.info["repo"] = "better-wled/Better-WLED"
+        page = await self.text(f"{self.old_id}/", 501)
+        self.assertIn("does not have the interface", page)
+        self.assertIn("better.js", page)
+
     async def test_api_hides_home_assistant(self):
         response = await self.client.post(
             f"{self.desk}/json/state", json={"bri": 42},

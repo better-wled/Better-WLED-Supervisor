@@ -21,7 +21,7 @@
     .better-dialog h2 { margin-top: 0; }
     .better-dialog label { display: block; margin: 12px 0; text-align: left; }
     .better-dialog input:not([type=checkbox]) { box-sizing: border-box; width: 100%; margin: 4px 0 0; padding: 10px; font: inherit; text-align: left; color: inherit; background: var(--c-3, #333); border: 1px solid var(--c-5, #555); border-radius: 10px; }
-    .better-dialog [role=alert] { color: #ff9b8f; }
+    .better-dialog [role=alert] { color: #f00; }
     .better-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }
     .better-buttons .btn { margin: 0; }` }));
 
@@ -76,7 +76,7 @@
     const ssid = make("input", { value: info.ssid, maxLength: 32, autocomplete: "off" });
     const password = make("input", { type: "password", maxLength: 64, autocomplete: "new-password" });
     const wifi = info.wifi_needed ? [
-      text("Enter your Wi-Fi, so that it is built in and the controller reconnects by itself even after a reset."),
+      text("Enter your WiFi, so that it is built in and the controller reconnects by itself even after a reset."),
       make("label", {}, "Network name", ssid), make("label", {}, "Password", password),
     ] : [];
     const start = async (backupOnly) => {
@@ -105,8 +105,8 @@
     const overlay = dialog(
       install ? "✨ Install Better WLED?" : "✨ New WLED version",
       text(install
-        ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over Wi-Fi.`
-        : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over Wi-Fi.`),
+        ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over WiFi.`
+        : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over WiFi.`),
       text("Your settings and presets stay as they are. A backup is saved first, so you can go back."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
       make("label", {}, never, " Don't ask again for this controller"),

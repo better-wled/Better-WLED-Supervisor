@@ -9,7 +9,7 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
 
 1. Choose **+ New Device** in the list of controllers. Give it a name, choose its board, add its LEDs
    and save.
-2. Enter your Wi-Fi details under **Wi-Fi**, if you have not done so before.
+2. Enter your Wi-Fi details under **WiFi**, if you have not done so before.
 3. Choose **Build firmware**. The first build downloads the compilers and takes longest, on a small
    machine possibly well over an hour.
 4. Plug the device into your computer and choose **Install over USB**. This needs Chrome or Edge, and
@@ -23,6 +23,21 @@ Open a controller that runs the regular WLED or an older version, and the app of
 latest one. **Back up and install** saves a backup, builds the firmware and sends it over the network.
 The controller keeps its settings and presets, so changes to Wi-Fi, LEDs or pins in this app only
 apply to new or erased devices.
+
+## What stays on the controller
+
+Firmware from this app leaves out WLED's web pages, because this app shows them. That saves about 105 KB
+on the controller. Lights, presets, schedules, buttons, Home Assistant's integration and other apps that
+use WLED's API work as before, also when this app is not running.
+
+If you open the controller's own address, you get one small page with on/off, WiFi setup and restart.
+Without Home Assistant, you cannot change effects or other settings in a browser. A new device that
+cannot connect opens its own hotspot, as usual, where you can enter your WiFi details.
+
+WLED's phone app shows the controller's own page too, so there you see the same small page.
+
+To go back to the regular WLED, use **Restore** on the backup from before the first install, if that
+backup includes the firmware. Otherwise install WLED over USB.
 
 ## Keys
 
@@ -77,6 +92,7 @@ For controllers that are not in the integration, add a name and an IP address un
 ## Good to know
 
 - The app has WLED's interface for the firmware versions listed in the changelog. A controller with
-  another version shows its own pages.
-- The firmware update page always comes from the controller.
+  another version shows its own pages, if it has them. When the app builds a newer version, it also adds
+  the interface for it.
+- For controllers with the regular WLED, the firmware update page comes from the controller itself.
 - If a controller is not responding, check that it is on and that its IP address has not changed.

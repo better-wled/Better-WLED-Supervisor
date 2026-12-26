@@ -3,7 +3,7 @@
 /                 opens the controller used last
 /devices          the controllers, as JSON
 /firmware/        building and installing firmware (firmware.py)
-/d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/,
+/d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/ or an own build,
                   and everything else (JSON API, settings, WebSocket) from the controller
 /better.js        added to WLED's main page: the list of controllers and firmware offers
 """
@@ -29,7 +29,6 @@ import firmware
 log = logging.getLogger("better_wled")
 
 HERE = pathlib.Path(__file__).parent
-UI = HERE / "ui"
 OPTIONS = pathlib.Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
 HA_WEBSOCKET = os.environ.get("HA_WEBSOCKET", "ws://supervisor/core/websocket")
 SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
@@ -37,7 +36,8 @@ SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
 ALLOWED_CLIENTS = {"172.30.32.2", "127.0.0.1"}
 CONTROLLER_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError)
 
-# The same addresses the firmware uses. /update is left out: it always comes from the controller.
+# The same addresses the firmware uses. /update is left out: regular WLED shows its own, and Better WLED's
+# firmware is updated by this app.
 PAGES = {
     "": "index.htm",
     "edit": "edit.htm",
@@ -100,9 +100,9 @@ def rewrite(text: str, base: str, device_id: str, is_html: bool, main: bool = Fa
 
 
 @functools.lru_cache(maxsize=1024)
-def bundled(version: str, file: str, base: str, device_id: str) -> tuple[str, str]:
+def bundled(folder: pathlib.Path, file: str, base: str, device_id: str) -> tuple[str, str]:
     """A page of the bundled interface, and its ETag."""
-    text = rewrite((UI / version / file).read_text(), base, device_id, file.endswith(".htm"),
+    text = rewrite((folder / file).read_text(), base, device_id, file.endswith(".htm"),
                    file == "index.htm")
     return text, hashlib.sha256(text.encode()).hexdigest()[:16]
 
@@ -113,6 +113,7 @@ class Device:
         self.host = host
         self.id = re.sub(r"[^A-Za-z0-9]+", "-", host).strip("-")
         self._version = ""
+        self.ours = False  # Better WLED's firmware, which has no pages of its own
         self._checked = float("-inf")
         self._lock = asyncio.Lock()
 
@@ -124,7 +125,9 @@ class Device:
                     f"http://{self.host}/json/info", timeout=aiohttp.ClientTimeout(total=8)
                 ) as response:
                     response.raise_for_status()
-                    self._version = str((await response.json(content_type=None))["ver"])
+                    info = await response.json(content_type=None)
+                    self._version = str(info["ver"])
+                    self.ours = str(info.get("repo", "")).lower() == firmware.OWN_BUILD
                 self._checked = time.monotonic()
             return self._version
 
@@ -186,6 +189,7 @@ def problem(request: web.Request, status: int, title: str, detail: str) -> web.R
         content_type="text/html",
         text=(HERE / "problem.html").read_text()
         .replace("{script}", better_script(base_path(request), request.match_info.get("id", "")))
+        .replace("{root}", base_path(request))
         .replace("{title}", html.escape(title))
         .replace("{detail}", html.escape(detail)),
     )
@@ -226,14 +230,25 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
         # /edit is a page without a query, and WLED's file API with one.
         if path in PAGES and not (path == "edit" and request.query):
             version = await device.version(app["http"])
-            if re.fullmatch(r"\d[\w.-]*", version) and (UI / version / PAGES[path]).is_file():
+            folder = firmware.ui_folder(version)
+            if folder and (folder / PAGES[path]).is_file():
                 if request.method == "GET":
-                    return await serve_page(request, device, version, path, base)
+                    return await serve_page(request, device, folder, path, base)
                 form = parse_qs((await request.read()).decode(errors="replace"))
                 if form.keys() == {"PIN"}:
                     # WLED answers a PIN with its own copy of the page; load ours instead.
                     await proxy(request, device, path, base)
                     raise web.HTTPSeeOther(f"{base}/{path}")
+            elif path == "" and device.ours:
+                return problem(
+                    request, 501, f"{device.name} runs WLED {version}",
+                    "This app does not have the interface for that version yet. Update the app in "
+                    "Home Assistant, or build firmware for this controller here.",
+                )
+        if path == "update" and request.method == "GET":
+            await device.version(app["http"])
+            if device.ours:
+                raise web.HTTPSeeOther(f"{base_path(request)}/firmware/")
         return await proxy(request, device, path, base)
     except CONTROLLER_ERRORS as err:
         log.warning("%s (%s): %s", device.name, device.host, str(err) or "timed out")
@@ -243,7 +258,7 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
 
 
 async def serve_page(
-    request: web.Request, device: Device, version: str, path: str, base: str
+    request: web.Request, device: Device, folder: pathlib.Path, path: str, base: str
 ) -> web.Response:
     file, status = PAGES[path], 200
     if path == "edit" or (path.startswith("settings/") and file.endswith(".htm")):
@@ -253,7 +268,7 @@ async def serve_page(
                 if path == "edit":
                     return problem(request, 401, "Settings are locked", "Enter the PIN in Config first.")
                 file, status = "pin.htm", 401
-    text, etag = bundled(version, file, base, device.id)
+    text, etag = bundled(folder, file, base, device.id)
     response = web.Response(
         status=status, text=text, content_type=CONTENT_TYPES[pathlib.Path(file).suffix]
     )

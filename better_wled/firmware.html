@@ -1,130 +1,140 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Firmware</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: #111; color: #eee; font: 16px/1.45 Verdana, sans-serif; }
-  header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 12px; padding: 8px; background: #222; }
-  h1 { font-size: 18px; margin: 0; }
-  h2 { font-size: 17px; margin: 32px 0 8px; }
-  main { max-width: 720px; margin: 0 auto; padding: 8px 16px 48px; }
-  a { color: #8bf; }
-  button, .button { display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; font: inherit; color: #fff; background: #333; border: 1px solid #555; border-radius: 22px; cursor: pointer; text-decoration: none; }
-  button.main { background: #1f5fbf; border-color: #1f5fbf; }
-  button:disabled { opacity: .5; cursor: default; }
-  :focus-visible { outline: 2px solid #48f; outline-offset: 2px; }
-  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .device { padding: 16px 0; border-top: 1px solid #333; }
-  .device h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
-  .device p { margin: 4px 0 12px; }
-  .quiet { color: #aaa; }
-  .bad { color: #ff9b8f; }
-  .good { color: #8fdc9b; }
-  label { display: block; margin: 16px 0 0; }
-  label > span, legend { display: block; margin-bottom: 4px; }
-  input, select, textarea { width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; color: #fff; background: #222; border: 1px solid #555; border-radius: 8px; }
-  input[type=checkbox] { width: 20px; min-height: 20px; vertical-align: middle; }
-  small { display: block; margin-top: 4px; color: #aaa; }
-  fieldset { margin: 24px 0 0; padding: 0; border: 0; }
-  .output { display: grid; grid-template-columns: 2fr 1fr 1fr auto; gap: 8px; align-items: end; margin-top: 8px; }
-  .output label { margin: 0; }
-  summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
-  details { margin-top: 16px; }
-  small { overflow-wrap: anywhere; }
-  pre { max-height: 320px; overflow: auto; margin: 0; padding: 12px; background: #000; border-radius: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .actions { margin-top: 24px; }
-  dialog { width: min(520px, calc(100vw - 32px)); color: inherit; background: #1b1b1b; border: 1px solid #555; border-radius: 12px; }
-  dialog::backdrop { background: #000a; }
-  [hidden] { display: none !important; }
-  @media (max-width: 520px) { .output { grid-template-columns: 1fr 1fr; } .output label:first-child { grid-column: 1 / -1; } }
-</style>
+	<meta charset="UTF-8">
+	<meta content="width=device-width, initial-scale=1.0" name="viewport">
+	<meta name="color-scheme" content="dark">
+	<title>Firmware</title>
+	<link rel="stylesheet" href="style.css">
+	<style>
+		/* What WLED's own style.css has nothing for. */
+		[hidden] { display: none !important; }
+		.sec { overflow-wrap: anywhere; }
+		.note { max-width: 520px; margin: 8px auto; padding: 0 8px; }
+		h3 { margin: 8px 0; }
+		p { margin: 8px 0; line-height: 150%; }
+		i { display: inline-block; line-height: 150%; }
+		.ok { color: #4d4; }
+		input[type="text"], input[type="password"], select { max-width: calc(100% - 8px); box-sizing: border-box; }
+		textarea { box-sizing: border-box; width: calc(100% - 16px); margin: 2px; background: #333; color: #fff; font: medium Verdana, sans-serif; border: 0.5ch solid #333; overflow-wrap: anywhere; }
+		button:disabled { color: #888; cursor: default; }
+		:focus-visible { outline: 2px solid #28f; }
+		summary { cursor: pointer; }
+		pre { max-height: 320px; overflow: auto; margin: 0; padding: 8px; background: #111; font-size: 12px; line-height: 150%; text-align: left; white-space: pre-wrap; }
+		dialog { box-sizing: border-box; max-width: 500px; padding: 25px; border: 0; border-radius: 10px; background: #111; color: #fff; box-shadow: 0 4px 6px rgba(0,0,0,.3); }
+		dialog::backdrop { background: rgba(0,0,0,.7); }
+		dialog h2 { margin-top: 0; }
+	</style>
 </head>
 <body>
-<header><a class="button" id="back" href="../">Back</a><h1 id="title">Firmware</h1></header>
-<main>
-  <p id="message" role="status">Loading…</p>
+<div class="toprow"><button type="button" id="back">Back</button><button type="submit" form="edit" id="save" hidden>Save</button><hr></div>
+<h2 id="title">Firmware</h2>
+<p id="message" role="status">Loading...</p>
 
-  <section id="list" hidden>
-    <p id="release"></p>
-    <div id="devices"></div>
-    <div class="row actions"><button id="add" class="main">Add a device</button><button id="check">Check for new WLED version</button></div>
-    <h2>Backups</h2>
-    <p class="quiet">Settings, presets and firmware, saved before every update. The last five of each controller are kept. Passwords are not in them; they stay on the controller.</p>
-    <div id="backups"></div>
-    <h2>Wi-Fi</h2>
-    <p class="quiet">Built into the firmware, so a new or erased device connects by itself. Stored only in Home Assistant.</p>
-    <form id="wifi" autocomplete="off">
-      <label><span>Network name</span><input name="ssid" maxlength="32" required></label>
-      <label><span>Password</span><input name="password" type="password" maxlength="64" autocomplete="new-password"><small id="wifi-set"></small></label>
-      <p class="bad" role="alert"></p>
-      <button>Save Wi-Fi</button>
-    </form>
-    <h2>Keys</h2>
-    <p class="quiet">Like SSH keys: controllers only accept firmware signed by a key they trust. This Home Assistant's private key signs it, and the public key is built in. After changing a key, update your controllers once.</p>
-    <label><span>This Home Assistant's public key</span><textarea id="public-key" rows="3" readonly></textarea><small id="key-info"></small></label>
-    <div class="row actions"><button id="copy-key">Copy public key</button><button id="export-key">Export private key</button><button id="import-key">Import private key</button></div>
-    <form id="extra" autocomplete="off">
-      <label><span>Extra trusted public key</span><textarea name="key" rows="3" placeholder="ecdsa-sha2-nistp256 …" spellcheck="false"></textarea><small id="extra-info"></small></label>
-      <p class="bad" role="alert"></p>
-      <button>Save extra key</button>
-    </form>
-  </section>
+<div id="list" hidden>
+	<div class="sec">
+		<span id="release"></span><br>
+		<button type="button" id="add">+ New Device</button><button type="button" id="check">Check for updates</button>
+	</div>
+	<div id="devices"></div>
+	<div class="sec">
+		<h3>Backups</h3>
+		<i>Settings, presets and firmware, saved before every update. The last five of each controller are kept. Passwords are not included.</i>
+		<div id="backups"></div>
+	</div>
+	<form id="wifi" class="sec" autocomplete="off">
+		<h3>WiFi</h3>
+		<i>Built into the firmware, so a new or erased device connects by itself. Stored only in Home Assistant.</i><br>
+		<label>Network name (SSID): <input type="text" name="ssid" maxlength="32" required></label><br>
+		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
+		<i id="wifi-set"></i>
+		<div class="err" role="alert"></div>
+		<button type="submit">Save</button>
+	</form>
+	<div class="sec">
+		<h3>Keys</h3>
+		<i>Like SSH keys: controllers only accept firmware signed by a key they trust. This Home Assistant's private key signs it, and the public key is built in. After changing a key, update your controllers once.</i><br>
+		<label>This Home Assistant's public key:<br><textarea id="public-key" rows="4" readonly></textarea></label><br>
+		<i id="key-info"></i><br>
+		<button type="button" id="copy-key">Copy</button><button type="button" id="export-key">Export private key</button><button type="button" id="import-key">Import private key</button>
+		<hr class="sml">
+		<form id="extra" autocomplete="off">
+			<label>Extra trusted public key:<br><textarea name="key" rows="4" placeholder="ecdsa-sha2-nistp256 ..." spellcheck="false"></textarea></label><br>
+			<i id="extra-info"></i>
+			<div class="err" role="alert"></div>
+			<button type="submit">Save</button>
+		</form>
+	</div>
+</div>
 
-  <form id="edit" autocomplete="off" hidden>
-    <p class="quiet">A controller keeps its own settings when it is updated. The LED, pin and network settings here apply to new or erased devices.</p>
-    <label id="existing" hidden><span>Controller</span><select name="mac"></select><small>Choose one you already have to update it from here.</small></label>
-    <label><span>Name</span><input name="name" maxlength="32" required></label>
-    <label><span>Board</span><select name="board" required></select><small id="board-hint">If you are not sure about an ordinary ESP32 board, choose “ESP32”.</small></label>
-    <fieldset>
-      <legend>LEDs</legend>
-      <div id="outputs"></div>
-      <div class="actions"><button type="button" id="add-output">Add LED output</button></div>
-      <small>With no output, WLED's defaults for the board are used.</small>
-    </fieldset>
-    <details>
-      <summary>More settings</summary>
-      <label><span>Network address</span><input name="hostname" maxlength="32" placeholder="wled-desk"><small>The device answers at this name followed by .local.</small></label>
-      <label><span>Current limit in mA</span><input name="milliamps" inputmode="numeric" placeholder="850"><small>What your power supply can deliver. 0 turns the limit off.</small></label>
-      <label><span>Button pin</span><input name="button" inputmode="numeric" placeholder="Board default"><small>For these three pins, -1 means none.</small></label>
-      <label><span>Relay pin</span><input name="relay" inputmode="numeric" placeholder="Board default"></label>
-      <label><span>Infrared receiver pin</span><input name="infrared" inputmode="numeric" placeholder="Board default"></label>
-      <label><span>Hotspot password</span><input name="ap_password" type="password" maxlength="63" autocomplete="new-password"><small id="ap-set">For the hotspot a device opens when it cannot reach your Wi-Fi. WLED's default is wled1234.</small></label>
-      <label id="ap-clear" hidden><input type="checkbox" name="clear_ap_password"> Go back to WLED's default hotspot password</label>
-      <label><span>Different Wi-Fi: network name</span><input name="ssid" maxlength="32"><small>Only if this device uses another network than the one above.</small></label>
-      <label><span>Different Wi-Fi: password</span><input name="password" type="password" maxlength="64" autocomplete="new-password"></label>
-      <label><span>Usermods</span><input name="usermods" placeholder="Temperature multi_relay"><small>Names from <a href="https://github.com/wled/WLED/tree/main/usermods" target="_blank" rel="noreferrer">WLED's usermods folder</a>, separated by spaces.</small></label>
-      <label><span>Build options</span><textarea name="defines" rows="4" placeholder="WLED_DISABLE_ALEXA&#10;WLED_MAX_BUSSES=4"></textarea><small>One per line: NAME or NAME=VALUE.</small></label>
-    </details>
-    <p class="bad" role="alert"></p>
-    <div class="row actions"><button class="main">Save</button><button type="button" id="cancel-edit">Cancel</button><button type="button" id="delete">Delete</button></div>
-  </form>
-</main>
+<form id="edit" autocomplete="off" hidden>
+	<div class="sec">
+		<div id="existing" hidden><label>Controller: <select name="mac"></select></label><br><i>Choose one you already have to update it from here.</i></div>
+		<label>Device Name: <input type="text" name="name" maxlength="32" required></label><br>
+		<label>Board: <select name="board" required></select></label><br>
+		<i id="board-hint">If you are not sure about an ordinary ESP32 board, choose ESP32.</i>
+	</div>
+	<div class="sec">
+		<h3>LED outputs</h3>
+		<div id="outputs"></div>
+		<hr class="sml">
+		<button type="button" id="add-output" aria-label="Add LED output">+</button><button type="button" id="remove-output" aria-label="Remove last LED output">-</button><br>
+		<i>With no output, WLED's defaults for the board are used.</i><br>
+		<label>Maximum PSU Current: <input type="number" name="milliamps" class="xl" min="0" max="65000" placeholder="850"> mA</label><br>
+		<i>0 turns the limit off.</i>
+	</div>
+	<div class="sec">
+		<h3>Hardware</h3>
+		<label>Button GPIO: <input type="number" name="button" class="s" min="-1" max="48"></label><br>
+		<label>Relay GPIO: <input type="number" name="relay" class="s" min="-1" max="48"></label><br>
+		<label>IR GPIO: <input type="number" name="infrared" class="s" min="-1" max="48"></label><br>
+		<i>Empty uses the board's default, -1 means none.</i>
+	</div>
+	<div class="sec">
+		<h3>Network</h3>
+		<label>mDNS address: http:// <input type="text" name="hostname" maxlength="32" placeholder="wled-desk"> .local</label><br>
+		<label>AP password: <input type="password" name="ap_password" maxlength="63" autocomplete="new-password"></label><br>
+		<i id="ap-set">For the hotspot a device opens when it cannot connect. WLED's default is wled1234.</i><br>
+		<div id="ap-clear" hidden><label>Use WLED's default AP password: <input type="checkbox" name="clear_ap_password"></label></div>
+		<label>Different WiFi: <input type="text" name="ssid" maxlength="32"></label><br>
+		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
+		<i>Only if this device uses another network than the others.</i>
+	</div>
+	<div class="sec">
+		<h3>Build</h3>
+		<label>Usermods: <input type="text" name="usermods" placeholder="Temperature multi_relay"></label><br>
+		<i>Names from <a href="https://github.com/wled/WLED/tree/main/usermods" target="_blank" rel="noreferrer">WLED's usermods folder</a>, separated by spaces.</i><br>
+		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_DISABLE_ALEXA&#10;WLED_MAX_BUSSES=4"></textarea></label><br>
+		<i>One per line: NAME or NAME=VALUE.</i>
+	</div>
+	<p class="note"><i>A controller keeps its own settings when it is updated. The LED, hardware and network settings here apply to new or erased devices.</i></p>
+	<div class="err" role="alert"></div>
+	<hr><button type="button" id="cancel-edit">Back</button><button type="submit">Save</button><button type="button" id="delete">Delete</button>
+</form>
 
 <dialog id="key-dialog" aria-labelledby="key-title">
-  <form id="key-form" autocomplete="off">
-    <h2 id="key-title" style="margin-top:0"></h2>
-    <p id="key-help"></p>
-    <div id="key-import">
-      <label><span>Key file</span><input type="file" name="file"></label>
-      <label><span>Or paste the private key</span><textarea name="key" rows="5" spellcheck="false"></textarea></label>
-    </div>
-    <label><span>Passphrase</span><input name="passphrase" type="password" autocomplete="new-password"><small id="passphrase-help"></small></label>
-    <p class="bad" role="alert"></p>
-    <div class="row"><button class="main" id="key-submit"></button><button type="button" id="key-close">Cancel</button></div>
-  </form>
+	<form id="key-form" autocomplete="off">
+		<h2 id="key-title"></h2>
+		<p id="key-help"></p>
+		<div id="key-import">
+			<label>Key file: <input type="file" name="file"></label><br>
+			<label>Or paste the private key:<br><textarea name="key" rows="5" spellcheck="false"></textarea></label>
+		</div>
+		<label>Passphrase: <input name="passphrase" type="password" autocomplete="new-password"></label><br>
+		<i id="passphrase-help"></i>
+		<div class="err" role="alert"></div>
+		<button type="submit" id="key-submit"></button><button type="button" id="key-close">Cancel</button>
+	</form>
 </dialog>
 
 <dialog id="usb" aria-labelledby="usb-title">
-  <h2 id="usb-title" style="margin-top:0">Install over USB</h2>
-  <p>Plug the device into this computer. For a device with other firmware on it, choose to erase it when asked. Erasing also deletes WLED settings and presets.</p>
-  <div id="usb-install"></div>
-  <p id="usb-other" class="quiet"></p>
-  <div class="row"><a class="button" id="usb-file" download>Download the file</a><button id="usb-close">Close</button></div>
+	<h2 id="usb-title">Install over USB</h2>
+	<p>Plug the device into this computer. For a device with other firmware on it, choose to erase it when asked. Erasing also deletes WLED settings and presets.</p>
+	<div id="usb-install"></div>
+	<p id="usb-other"></p>
+	<a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
 </dialog>
+<div id="toast" role="status"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -145,11 +155,22 @@ async function send(action, id, body = {}) {
 function show(section) {
   $("list").hidden = section !== "list";
   edit.hidden = section !== "edit";
+  $("save").hidden = section !== "edit";
   $("message").hidden = true;
   scrollTo(0, 0);
 }
 
 function say(text) { $("message").textContent = text; $("message").hidden = !text; }
+
+/* As in WLED: errors stay longer. */
+let toastTimer;
+function showToast(text, error = false) {
+  const toast = $("toast");
+  toast.textContent = text;
+  toast.className = error ? "error" : "show";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toast.className = ""; }, error ? 8000 : 2900);
+}
 
 async function load() {
   try {
@@ -188,16 +209,16 @@ function poll() {
 
 async function act(button, action, id) {
   button.disabled = true;
-  try { await send(action, id); } catch (error) { await load(); say(error.message); return; }
+  try { await send(action, id); } catch (error) { await load(); showToast(error.message, true); return; }
   await load();
 }
 
 function draw() {
   const { version, check_error, devices, jobs } = state;
-  $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", ...(check_error ? [el("br"), el("span", { className: "bad", textContent: check_error })] : []));
+  $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", ...(check_error ? [el("br"), el("span", { className: "err", textContent: check_error })] : []));
   const open = new Set([...document.querySelectorAll("#devices details[open]")].map((d) => d.dataset.id));
   const focused = document.activeElement?.dataset?.key;
-  $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("p", { textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
+  $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("div", { className: "sec", textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
   drawBackups();
   drawKeys();
   if (focused) document.querySelector(`[data-key="${focused}"]`)?.focus();
@@ -209,7 +230,7 @@ function row(device, job, open) {
   const { id, controller, image } = device;
   const board = state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
-  const button = (text, action, main) => { const b = el("button", { textContent: text, className: main ? "main" : "" }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id); return b; };
+  const button = (text, action) => { const b = el("button", { type: "button", textContent: text }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id); return b; };
   const status = controller && !controller.ours
     ? `Running the regular WLED ${controller.version}.`
     : controller
@@ -218,16 +239,16 @@ function row(device, job, open) {
   const buttons = [];
   if (working) buttons.push(button("Cancel", "cancel"));
   else {
-    if (controller && (device.update || !image?.current)) buttons.push(button(device.update ? `Update to ${state.version}` : controller.ours ? "Rebuild and install" : "Install Better WLED", "update", device.update || !controller.ours));
+    if (controller && (device.update || !image?.current)) buttons.push(button(device.update ? `Update to ${state.version}` : controller.ours ? "Rebuild and install" : "Install Better WLED", "update"));
     else if (controller) buttons.push(button("Install again", "update"));
-    if (image?.current) buttons.push(button("Install over USB", () => usb(device), !controller));
-    else if (!controller) buttons.push(button("Build firmware", "build", true));
+    if (image?.current) buttons.push(button("Install over USB", () => usb(device)));
+    else if (!controller) buttons.push(button("Build firmware", "build"));
     buttons.push(button("Edit", () => openEdit(device)));
   }
-  const parts = [el("h3", { textContent: device.name }), el("p", { className: "quiet", textContent: `${board}. ${status}` })];
+  const parts = [el("h3", { textContent: device.name }), el("p", { textContent: `${board}. ${status}` })];
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
-    parts.push(el("p", { className: job.state === "failed" ? "bad" : job.state === "done" ? "good" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
+    parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
     const log = el("pre", { tabIndex: 0 });
     const details = el("details", { open: open.has(id) }, el("summary", { textContent: "Build log" }), log);
     details.dataset.id = id;
@@ -235,23 +256,23 @@ function row(device, job, open) {
     details.ontoggle = () => { if (details.open) fill(); };
     parts.push(details);
   }
-  parts.push(el("div", { className: "row", style: "margin-top:12px" }, ...buttons));
-  return el("article", { className: "device" }, ...parts);
+  parts.push(...buttons);
+  return el("div", { className: "sec" }, ...parts);
 }
 
 function drawBackups() {
   const online = new Set([...state.controllers, ...state.devices.map((d) => d.controller).filter(Boolean)].map((c) => c.mac));
   $("backups").replaceChildren(...(state.backups.length ? state.backups.map((backup) => {
     const when = new Date(backup.created).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
-    const restore = el("button", { textContent: "Restore", disabled: !online.has(backup.mac) });
+    const restore = el("button", { type: "button", textContent: "Restore", disabled: !online.has(backup.mac) });
     restore.onclick = () => { if (confirm(`Restore ${backup.name} to ${when}? This replaces its current settings and presets${backup.firmware ? ` and goes back to WLED ${backup.version}` : ""}.`)) act(restore, "restore", backup.id); };
-    const forget = el("button", { textContent: "Delete" });
+    const forget = el("button", { type: "button", textContent: "Delete" });
     forget.onclick = () => { if (confirm(`Delete the backup of ${backup.name} from ${when}?`)) act(forget, "forget", backup.id); };
     const job = state.jobs.find((j) => j.device === backup.mac);
-    return el("article", { className: "device" }, el("h3", { textContent: backup.name }),
-      el("p", { className: "quiet", textContent: `${when}. WLED ${backup.version}${backup.firmware ? "" : ", settings and presets only"}.${online.has(backup.mac) ? "" : " The controller is not responding."}` }),
-      ...(job ? [el("p", { className: job.state === "failed" ? "bad" : "", textContent: job.step })] : []),
-      el("div", { className: "row" }, restore, el("a", { className: "button", href: `backups/${backup.id}.zip`, download: "", textContent: "Download" }), forget));
+    return el("div", {}, el("hr", { className: "sml" }), el("b", { textContent: backup.name }),
+      el("p", { textContent: `${when}. WLED ${backup.version}${backup.firmware ? "" : ", settings and presets only"}.${online.has(backup.mac) ? "" : " The controller is not responding."}` }),
+      ...(job ? [el("p", { className: job.state === "failed" ? "err" : "", textContent: job.step })] : []),
+      restore, el("a", { className: "btn", href: `backups/${backup.id}.zip`, download: "", textContent: "Download" }), forget);
   }) : [el("p", { textContent: "No backups yet." })]));
 }
 
@@ -259,12 +280,10 @@ function drawBackups() {
 function output(value = { type: "WS2812_RGB", pins: "", count: "" }) {
   const type = el("select", { ariaLabel: "LED type" }, ...Object.keys(state.led_types).map((t) => new Option(t.replaceAll("_", " "), t)));
   type.value = value.type;
-  const pins = el("input", { value: value.pins, placeholder: "16", inputMode: "text" });
-  const count = el("input", { value: value.count, placeholder: "30", inputMode: "numeric" });
-  const remove = el("button", { type: "button", textContent: "Remove" });
-  const line = el("div", { className: "output" }, el("label", {}, el("span", { textContent: "Type" }), type), el("label", {}, el("span", { textContent: "Pin" }), pins), el("label", {}, el("span", { textContent: "LED count" }), count), remove);
+  const pins = el("input", { type: "text", value: value.pins, placeholder: "16", size: 5 });
+  const count = el("input", { type: "number", className: "l", min: 1, max: 8192, value: value.count, placeholder: "30" });
+  const line = el("div", {}, el("hr", { className: "sml" }), el("span", { textContent: `${$("outputs").children.length + 1}: ` }), type, el("br"), el("label", {}, "Length: ", count), " ", el("label", {}, "GPIO: ", pins));
   line.read = () => ({ type: type.value, pins: pins.value, count: count.value });
-  remove.onclick = () => line.remove();
   return line;
 }
 
@@ -272,7 +291,7 @@ function openEdit(device) {
   editing = device;
   edit.reset();
   edit.querySelector("[role=alert]").textContent = "";
-  $("title").textContent = device ? device.name : "Add a device";
+  $("title").textContent = device ? device.name : "New Device";
   const chips = Map.groupBy(state.boards, (board) => board.chip || "Other");
   edit.board.replaceChildren(new Option("Choose a board", ""), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
   const mine = device?.controller ? [device.controller] : [];
@@ -283,9 +302,9 @@ function openEdit(device) {
   for (const key of ["name", "board", "hostname", "milliamps", "button", "relay", "infrared", "usermods", "defines", "mac"]) edit[key].value = device?.[key] ?? "";
   edit.ssid.value = device?.wifi.ssid ?? "";
   $("ap-clear").hidden = !device?.has_ap_password;
-  $("outputs").replaceChildren(...(device?.outputs ?? []).map(output));
+  $("outputs").replaceChildren();
+  for (const value of device?.outputs ?? []) $("outputs").append(output(value));
   $("delete").hidden = !device;
-  edit.querySelector("details").open = false;
   show("edit");
   (choices.length && !device ? edit.mac : edit.name).focus();
 }
@@ -310,8 +329,9 @@ edit.onsubmit = async (event) => {
 };
 function close() { $("title").textContent = "Firmware"; show("list"); load(); }
 $("cancel-edit").onclick = close;
-$("back").onclick = (event) => { if (!edit.hidden) { event.preventDefault(); close(); } };
+$("back").onclick = () => { if (edit.hidden) location.href = "../"; else close(); };
 $("add-output").onclick = () => { const line = output(); $("outputs").append(line); line.querySelector("select").focus(); };
+$("remove-output").onclick = () => $("outputs").lastElementChild?.remove();
 $("delete").onclick = async () => {
   if (!confirm(`Delete ${editing.name} and its firmware from this list? The device itself is not changed.`)) return;
   try { await send("delete", editing.id); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }
@@ -329,7 +349,7 @@ wifi.onsubmit = async (event) => {
   delete wifi.dataset.dirty;
   wifi.password.value = "";
   await load();
-  say("Wi-Fi saved.");
+  showToast("WiFi saved.");
 };
 
 /* --- Keys --- */
@@ -350,7 +370,7 @@ extra.onsubmit = async (event) => {
   try { await send("extra-key", null, { key: extra.key.value }); } catch (error) { alert.textContent = error.message; return; }
   delete extra.dataset.dirty;
   await load();
-  say(state.keys.extra ? "Extra key saved." : "Extra key removed.");
+  showToast(state.keys.extra ? "Extra key saved." : "Extra key removed.");
 };
 $("copy-key").onclick = async () => {
   const field = $("public-key");
@@ -392,7 +412,7 @@ keyForm.onsubmit = async (event) => {
     }
   } catch (error) { alert.textContent = error.message; return; }
   $("key-dialog").close();
-  if (keyAction === "import-key") { await load(); say("Key imported. Update your controllers once, so that they trust it."); }
+  if (keyAction === "import-key") { await load(); showToast("Key imported. Update your controllers once, so that they trust it."); }
 };
 
 /* --- USB: runs in this browser, so the device is plugged into this computer --- */
@@ -408,7 +428,7 @@ async function usb(device) {
     try { await import("./usb/install-button.js"); } catch { other.textContent = "The USB installer did not load. Reload the page to try again."; }
     const button = el("esp-web-install-button");
     button.manifest = `${files}/manifest.json`;
-    button.append(el("button", { slot: "activate", className: "main", textContent: "Connect" }));
+    button.append(el("button", { slot: "activate", type: "button", textContent: "Connect" }));
     place.append(button);
   }
   $("usb").showModal();

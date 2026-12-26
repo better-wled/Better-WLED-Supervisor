@@ -36,6 +36,8 @@ Configuration tab.
 - **Signed updates:** like SSH keys. Controllers only accept firmware over the network that is signed by
   a key they trust: this Home Assistant's, and one extra key if you like. Keys can be imported and
   exported.
+- **Small firmware:** WLED's web pages are left out, because this app shows them. That saves about 105 KB
+  on the controller, which keeps one small page for WiFi setup.
 - **Your settings:** LED outputs, pins, current limit, names, hotspot password, usermods and any other
   WLED build option. A controller that is already set up keeps its own settings when it is updated.
 
@@ -54,7 +56,8 @@ the firmware files it builds, so do not share those files.
   The app uses the copy that matches a controller's firmware. If there is none, it shows the pages
   stored on the controller.
 - Settings, lights and live updates go to the selected controller through its existing API.
-- WLED's own update page always comes from the controller.
+- When the app builds firmware, it takes WLED's pages out of the source for its own use and puts small
+  stand-ins in their place (`better_wled/pages.py`).
 - Only Home Assistant can connect to the app, so it uses Home Assistant's login. Controllers
   themselves can still be reached by anyone on your network, as before.
 - Presets and palettes are cached separately for each controller. Interface preferences, such as

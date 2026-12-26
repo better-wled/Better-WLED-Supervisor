@@ -4,18 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WLED</title>
+<meta name="color-scheme" content="dark">
+<link rel="stylesheet" href="firmware/style.css">
 <style>
-  :root { color-scheme: dark; }
-  body { margin: 0; background: #111; color: #eee; font: 16px/1.4 Verdana, sans-serif; text-align: center; }
-  p { max-width: 28em; margin: 15vh auto 24px; padding: 0 24px; }
-  a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 24px; color: #fff; background: #333; border: 1px solid #555; border-radius: 22px; text-decoration: none; }
-  a:focus-visible { outline: 2px solid #48f; outline-offset: 2px; }
-  [hidden] { display: none; }
+  p { max-width: 520px; margin: 15vh auto 0; padding: 0 16px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <p id="message" role="status">Looking for controllers…</p>
-<a id="new" href="firmware/#new" hidden>+ New Device</a>
+<a class="btn" id="new" href="firmware/#new" hidden>+ New Device</a>
 <script>
 /* Opens the controller used last. Its page is WLED's interface with the list of controllers in it. */
 (async () => {

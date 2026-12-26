@@ -1,24 +1,22 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title}</title>
-<style>
-  :root { color-scheme: dark; }
-  body { margin: 0; background: #111; color: #eee; font: 16px/1.4 Verdana, sans-serif; text-align: center; }
-  main { padding: 10vh 24px 0; }
-  #better-place { background: #222; }
-  button { min-height: 44px; padding: 0 24px; font: inherit; color: #fff; background: #333; border: 1px solid #555; border-radius: 22px; }
-</style>
-{script}
+	<meta charset="UTF-8">
+	<meta content="width=device-width, initial-scale=1.0" name="viewport">
+	<meta name="color-scheme" content="dark">
+	<title>{title}</title>
+	<link rel="stylesheet" href="{root}/firmware/style.css">
+	<style>
+		#better-place { background: #222; line-height: normal; }
+		#better-place::after { content: ""; display: block; clear: both; }
+		p { max-width: 520px; margin: 1em auto; padding: 0 16px; }
+	</style>
+	{script}
 </head>
 <body>
 <div id="better-place"></div>
-<main>
 <h2>{title}</h2>
 <p>{detail}</p>
-<button onclick="location.reload()">Try again</button>
-</main>
+<button type="button" onclick="location.reload()">Try again</button>
 </body>
 </html>
