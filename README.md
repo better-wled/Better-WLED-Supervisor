@@ -33,6 +33,9 @@ Configuration tab.
 - **Updates:** when WLED releases a new version, the app offers it. **Update** builds it with your
   settings and sends it to the controller over the network. Controllers you already have can be added
   too.
+- **Signed updates:** like SSH keys. Controllers only accept firmware over the network that is signed by
+  a key they trust: this Home Assistant's, and one extra key if you like. Keys can be imported and
+  exported.
 - **Your settings:** LED outputs, pins, current limit, names, hotspot password, usermods and any other
   WLED build option. A controller that is already set up keeps its own settings when it is updated.
 
@@ -86,6 +89,8 @@ Better WLED is licensed under the [EUPL 1.2 or later](LICENSE), the same licence
 `better_wled/ui` are part of [WLED](https://github.com/wled/WLED), copyright Christian Schwinne and
 WLED contributors ([licence](better_wled/ui/LICENSE)). `better_wled/usb` is
 [ESP Web Tools](https://github.com/esphome/esp-web-tools) 10.5.2, under the
-[Apache License 2.0](better_wled/usb/LICENSE).
+[Apache License 2.0](better_wled/usb/LICENSE). `better_wled/trust/micro-ecc` is
+[micro-ecc](https://github.com/kmackay/micro-ecc) 1.1, under the
+[BSD 2-Clause License](better_wled/trust/micro-ecc/LICENSE.txt).
 
 This is an independent project, not made or supported by the WLED team.

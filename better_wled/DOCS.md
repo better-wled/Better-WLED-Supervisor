@@ -24,12 +24,33 @@ latest one. **Back up and install** saves a backup, builds the firmware and send
 The controller keeps its settings and presets, so changes to Wi-Fi, LEDs or pins in this app only
 apply to new or erased devices.
 
+## Keys
+
+It works like SSH keys. When the app first starts, it creates a private key. The matching public key is
+built into the firmware, and from then on a controller only accepts firmware over the network that was
+signed with the private key. You find the keys below your devices: choose **+ New Device**, then **Back**.
+
+- **Export private key:** do this once and keep the file safe. It is also in Home Assistant's backups of
+  this app. Without the key, controllers can only be updated over USB.
+- **Import private key:** use the same key on another Home Assistant, for example after a new
+  installation. Keys made with `ssh-keygen -t ecdsa -b 256` also work. The key it replaces is kept, so
+  controllers that only know that one can still be updated.
+- **Extra trusted public key:** lets a second Home Assistant update these controllers with its own key.
+  Paste that Home Assistant's public key here.
+
+A controller learns about a changed key when you next update it, so update your controllers once after
+changing keys. WLED's own update page no longer works on them; use this app.
+
+The signature protects the firmware, not the lights or WLED's settings; for the settings, set a PIN under
+**Config > Security & Updates**. It also does not encrypt: firmware contains your Wi-Fi password and
+travels over your network readable, as with regular WLED. USB always works, so whoever holds a
+controller can replace its firmware.
+
 ### Controllers on another network
 
 Firmware from this app lets new and erased devices be updated from any private network, so Home
-Assistant and the controllers can be on separate VLANs. Public addresses are still refused. Anything on
-your private networks that can reach a controller can then update it; to prevent that, set a PIN under
-**Config > Security & Updates** or limit access in your firewall.
+Assistant and the controllers can be on separate VLANs. Public addresses are still refused. Only
+updates signed with a trusted key are accepted, wherever they come from.
 
 Controllers that already run WLED keep their own setting, which normally allows only their own network.
 Change it once: from a device on the controller's network, open the controller at its own address and

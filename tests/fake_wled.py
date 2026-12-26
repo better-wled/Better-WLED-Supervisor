@@ -4,7 +4,15 @@ import copy
 import json
 import re
 
+import secrets
+
 from aiohttp import WSMsgType, web
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+import trust
 
 SEGMENT = {
     "id": 0, "start": 0, "stop": 30, "len": 30, "grp": 1, "spc": 0, "of": 0, "on": True,
@@ -44,6 +52,8 @@ class FakeWLED:
         self.locked = False
         self.update_locked = False
         self.other_network = False
+        self.keys = []  # the public keys its firmware trusts; none: regular WLED
+        self.challenge = ""
         self.requests: list[tuple[str, dict, bytes]] = []
         self.sockets: set[web.WebSocketResponse] = set()
 
@@ -93,7 +103,19 @@ class FakeWLED:
             page = self.message("Access Denied<br>Client is not on local subnet.")
             page.set_status(401)
             return page
+        if path == "/better/trust" and self.keys:
+            self.challenge = secrets.token_hex(16)
+            return web.json_response(
+                {"keys": [trust.key_id(key) for key in self.keys], "challenge": self.challenge}
+            )
+        if path == "/update" and request.method == "POST" and self.keys and not self.signed(request, body):
+            page = self.message("Update failed! The signature is not trusted.")
+            page.set_status(500)
+            return page
         if path == "/update" and request.method == "POST":
+            self.keys = [
+                key for key in self.known_keys if trust.der(key) in body
+            ]
             # Restarts with the new version. Tests mark regular firmware with "OFFICIAL <version>".
             official = re.search(rb"OFFICIAL ([\d.]+)", body)
             self.info.update(
@@ -118,6 +140,24 @@ class FakeWLED:
                 "<form action='./update'></form></body></html>", content_type="text/html",
             )
         return web.Response(status=404, text="not found")
+
+    known_keys = ()  # what tests look for in a firmware file
+
+    def signed(self, request: web.Request, body: bytes) -> bool:
+        challenge, self.challenge = self.challenge, ""
+        signature = request.query.get("signature", "")
+        if not challenge or len(signature) != 128:
+            return False
+        firmware = body.split(b"\r\n\r\n", 1)[1].rsplit(b"\r\n--", 2 if body.endswith(b"--") else 1)[0]
+        message = b"BetterWLED-OTA1" + self.info["mac"].encode() + challenge.encode() + firmware
+        der = encode_dss_signature(int(signature[:64], 16), int(signature[64:], 16))
+        for key in self.keys:
+            try:
+                key.verify(der, message, ec.ECDSA(hashes.SHA256()))
+                return True
+            except InvalidSignature:
+                pass
+        return False
 
     def message(self, text: str, then: str = "") -> web.Response:
         """WLED's msg.htm."""

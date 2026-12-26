@@ -6,11 +6,13 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
-    && pip install --no-cache-dir "aiohttp>=3.13,<4" platformio==6.1.17
+    && pip install --no-cache-dir "aiohttp>=3.13,<4" platformio==6.1.17 \
+        "cryptography>=46,<51" "bcrypt>=5,<6"
 WORKDIR /app
-COPY app.py firmware.py better.js index.html problem.html firmware.html ./
+COPY app.py firmware.py trust.py better.js index.html problem.html firmware.html ./
 COPY ui ./ui
 COPY usb ./usb
+COPY trust ./trust
 ENV PYTHONUNBUFFERED=1
 HEALTHCHECK --start-period=30s CMD ["python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8099/', timeout=5)"]
 CMD ["python", "app.py"]

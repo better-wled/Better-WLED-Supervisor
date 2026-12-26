@@ -16,6 +16,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
 import firmware  # noqa: E402
+import trust  # noqa: E402
 from fake_wled import FakeWLED  # noqa: E402
 
 INI = r"""
@@ -34,7 +35,22 @@ GIT = """#!/bin/sh
 for to; do :; done
 mkdir -p "$to/wled00"; echo "-DWLED_USE_MY_CONFIG" > "$to/platformio.ini"
 echo "WLED_GLOBAL bool otaSameSubnet  _INIT(true);  // comment" > "$to/wled00/wled.h"
+cp "$SOURCES"/* "$to/wled00/"
 """
+# The lines of WLED's source that are changed.
+SOURCES = {
+    "ota_update.cpp": """#include "wled.h"
+  if (context->replySent || (context->errorMessage.length())) return;
+""",
+    "wled_server.cpp": """#include "wled.h"
+static void createEditHandler();
+  createEditHandler(); // initialize "/edit" handler, access is protected by "correctPIN"
+#if defined(ARDUINO_ARCH_ESP32) && !defined(WLED_DISABLE_OTA)
+  // ESP32 bootloader update endpoint
+      if (request->hasArg("revert") && isRequestFromLocalClient(request, true)) {
+""",
+    "wled.cpp": "  if (aOtaEnabled) ArduinoOTA.begin();\n",
+}
 NPM = """#!/bin/sh
 [ "$1" = run ] && touch wled00/html_ui.h
 exit 0
@@ -48,8 +64,10 @@ if "BROKEN" in pathlib.Path("platformio_override.ini").read_text(): print("error
 print("token:", os.environ.get("SUPERVISOR_TOKEN"))
 out = pathlib.Path(os.environ["PLATFORMIO_BUILD_DIR"]) / sys.argv[3]; out.mkdir(parents=True, exist_ok=True)
 strings = [eval("b" + s) for s in re.findall(r'#define \\w+ (".*")', config)]
+rows = re.findall(r"\\{([\\d,]+)\\}", pathlib.Path("wled00/better_keys.h").read_text())
+keys = b"".join(bytes(map(int, row.split(","))) for row in rows)
 chip = 5 if "c3" in sys.argv[3] else 0
-(out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + b"".join(s + b"\\0" for s in strings))
+(out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + b"".join(s + b"\\0" for s in strings) + keys)
 (out / "bootloader.bin").write_bytes(b"BOOT")
 (out / "idedata.json").write_text(json.dumps({"extra": {"flash_images": [{"offset": "0x1000", "path": str(out / "bootloader.bin")}]}}))
 """
@@ -68,6 +86,12 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         for name, script in (("git", GIT), ("npm", NPM), ("pio", PIO)):
             (tools / name).write_text(script)
             (tools / name).chmod(0o755)
+        sources = self.tmp / "sources"
+        sources.mkdir()
+        for name, text in SOURCES.items():
+            (sources / name).write_text(text)
+        git = (tools / "git").read_text().replace("$SOURCES", str(sources))
+        (tools / "git").write_text(git)
         self.enterContext(unittest.mock.patch.dict(
             os.environ, {"PATH": f"{tools}:{os.environ['PATH']}", "SUPERVISOR_TOKEN": "secret"}
         ))
@@ -124,6 +148,7 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
              "wifi_needed": True, "board": "esp32dev"},
         )
         mac = offer["mac"]
+        self.trust_known(self.client.app["firmware"])
         self.assertIn("Wi-Fi", await self.post(f"upgrade/{mac}", status=400))
         one = await self.post(f"upgrade/{mac}", {"wifi": WIFI})
         job = await self.finished(one)
@@ -301,6 +326,7 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(state["devices"][0]["update"])
         self.assertEqual(state["controllers"], [])
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        self.trust_known(self.client.app["firmware"])
         await self.post(f"update/{one}")
         job = await self.finished(one)
         self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
@@ -330,11 +356,89 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         await self.post(f"update/{one}")
         self.assertIn("Only allow update from same network", (await self.finished(one))["step"])
         header = firmware.DATA / "cache/source/wled00/wled.h"
+        folder = header.parent
+        changed = {name: (folder / name).read_text() for name in SOURCES}
+        self.assertEqual(changed["ota_update.cpp"].count("betterTrustCheck("), 1)
+        self.assertEqual(changed["wled_server.cpp"].count("betterTrustInit(server)"), 1)
+        self.assertIn("#if false && defined(ARDUINO_ARCH_ESP32)", changed["wled_server.cpp"])
+        self.assertIn('if (false && request->hasArg("revert")', changed["wled_server.cpp"])
+        self.assertIn("if (false && aOtaEnabled) ArduinoOTA", changed["wled.cpp"])
+        firmware.change_defaults(folder.parent)
+        self.assertEqual(changed, {name: (folder / name).read_text() for name in SOURCES})
         self.assertIn("otaSameSubnet  _INIT(false);  // comment", header.read_text())
         firmware.change_defaults(header.parent.parent)  # can be repeated
         header.write_text("bool renamed _INIT(true);")
         with self.assertRaises(firmware.Failed):
             firmware.change_defaults(header.parent.parent)
+
+    def trust_known(self, app_firmware, *more):
+        keys = [trust.load_private(k).public_key() for k in app_firmware.data["keys"]]
+        self.wled.known_keys = [*keys, *more]
+
+    async def install(self, one):
+        await self.post(f"update/{one}")
+        return await self.finished(one)
+
+    async def test_signed_updates_and_keys(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        one = await self.add_existing()
+        app_firmware = self.client.app["firmware"]
+        other = trust.load_private(trust.create())
+        await self.post("extra-key", {"key": trust.public_text(other.public_key())})
+        self.trust_known(app_firmware, other.public_key())
+        self.assertEqual((await self.install(one))["state"], "done")
+        self.assertEqual(len(self.wled.keys), 2)
+        # From now on, updates are signed. The one before was not: regular WLED cannot check that.
+        updates = [r for r in self.wled.requests if r[0].startswith("POST /update")]
+        self.assertNotIn("signature", updates[0][0])
+        self.wled.info["uptime"] = 500
+        self.assertEqual((await self.install(one))["step"], "Done. Running WLED 16.1.0")
+        updates = [r for r in self.wled.requests if r[0].startswith("POST /update")]
+        self.assertIn("signature=", updates[1][0])
+
+        # A new key: the earlier one still opens the controller, which then learns the new one.
+        old = (await self.state())["keys"]["public"]
+        new = trust.load_private(trust.create())
+        await self.post("import-key", {"key": trust.private_text(new, "phrase"), "passphrase": "phrase"})
+        keys = (await self.state())["keys"]
+        self.assertEqual((keys["public"], keys["earlier"]), (trust.public_text(new.public_key()), 1))
+        self.assertFalse((await self.state())["devices"][0]["image"]["current"])
+        self.trust_known(app_firmware, other.public_key())
+        self.wled.info["uptime"] = 500
+        self.assertEqual((await self.install(one))["state"], "done")
+        self.assertIn(new.public_key(), self.wled.keys)
+        self.assertNotIn(trust.load_public(old), self.wled.keys)
+
+        # A controller of another Home Assistant is left alone, before anything is built.
+        self.wled.keys = [trust.load_private(trust.create()).public_key()]
+        before = len(self.wled.requests)
+        job = await self.install(one)
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("another Home Assistant", job["step"])
+        self.assertFalse(any(r[0].startswith("POST") for r in self.wled.requests[before:]))
+        # With the extra key's private half, it could be updated.
+        self.wled.keys = [other.public_key()]
+        self.assertIn("another", (await self.install(one))["step"])
+        await self.post("import-key", {"key": trust.private_text(other)})
+        self.assertEqual((await self.state())["keys"]["extra"], "")
+        self.trust_known(app_firmware)
+        self.wled.info["uptime"] = 500
+        self.assertEqual((await self.install(one))["state"], "done")
+
+    async def test_key_export_and_mistakes(self):
+        shown = json.dumps(await self.state())
+        self.assertNotIn("PRIVATE", shown)
+        keys = (await self.state())["keys"]
+        response = await self.client.post("/firmware/export-key", json={"passphrase": "phrase"})
+        exported = (await response.json())["key"]
+        with self.assertRaises(trust.BadKey):
+            trust.load_private(exported)
+        self.assertEqual(trust.public_text(trust.load_private(exported, "phrase").public_key()), keys["public"])
+        self.assertIn("passphrase", await self.post("import-key", {"key": exported}, status=400))
+        self.assertIn("own key", await self.post("extra-key", {"key": keys["public"]}, status=400))
+        self.assertIn("private key", await self.post("extra-key", {"key": exported}, status=400))
+        await self.post("import-key", {"key": exported, "passphrase": "phrase"})
+        self.assertEqual((await self.state())["keys"], keys)
 
     async def test_failed_build_and_cancel(self):
         await self.post("wifi", WIFI)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0
+
+- Controllers with firmware from this app only accept firmware signed with a key they trust, like SSH
+  keys. Regular WLED does not check this, so it applies after the first install
+- Import and export this Home Assistant's private key, and trust the public key of a second one
+- The other ways to replace the firmware over the network are closed: WLED's own update page,
+  bootloader updates, going back to the previous version and Arduino's update service
+
 ## 1.2.1
 
 - New devices accept updates from other private networks, so Home Assistant can be on another VLAN

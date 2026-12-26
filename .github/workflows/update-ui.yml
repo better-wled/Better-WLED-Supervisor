@@ -37,9 +37,10 @@ jobs:
           TAG: ${{ steps.check.outputs.tag }}
         run: |
           python scripts/build_ui.py "$TAG"
-          pip install "aiohttp>=3.13,<4"
+          pip install "aiohttp>=3.13,<4" "cryptography>=46,<51" "bcrypt>=5,<6"
           UI_VERSION="${TAG#v}" python tests/test_app.py
           python tests/test_firmware.py
+          python tests/test_trust.py
           # Raise the last number of the app's version, so Home Assistant offers the update.
           perl -i -pe 's/^(version: "\d+\.\d+\.)(\d+)/$1.($2+1)/e' better_wled/config.yaml
           version="$(sed -n 's/^version: "\(.*\)"/\1/p' better_wled/config.yaml)"

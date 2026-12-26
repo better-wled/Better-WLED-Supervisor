@@ -34,6 +34,7 @@
   .output label { margin: 0; }
   summary { min-height: 44px; padding: 10px 0; cursor: pointer; }
   details { margin-top: 16px; }
+  small { overflow-wrap: anywhere; }
   pre { max-height: 320px; overflow: auto; margin: 0; padding: 12px; background: #000; border-radius: 8px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
   .actions { margin-top: 24px; }
   dialog { width: min(520px, calc(100vw - 32px)); color: inherit; background: #1b1b1b; border: 1px solid #555; border-radius: 12px; }
@@ -61,6 +62,15 @@
       <label><span>Password</span><input name="password" type="password" maxlength="64" autocomplete="new-password"><small id="wifi-set"></small></label>
       <p class="bad" role="alert"></p>
       <button>Save Wi-Fi</button>
+    </form>
+    <h2>Keys</h2>
+    <p class="quiet">Like SSH keys: controllers only accept firmware signed by a key they trust. This Home Assistant's private key signs it, and the public key is built in. After changing a key, update your controllers once.</p>
+    <label><span>This Home Assistant's public key</span><textarea id="public-key" rows="3" readonly></textarea><small id="key-info"></small></label>
+    <div class="row actions"><button id="copy-key">Copy public key</button><button id="export-key">Export private key</button><button id="import-key">Import private key</button></div>
+    <form id="extra" autocomplete="off">
+      <label><span>Extra trusted public key</span><textarea name="key" rows="3" placeholder="ecdsa-sha2-nistp256 …" spellcheck="false"></textarea><small id="extra-info"></small></label>
+      <p class="bad" role="alert"></p>
+      <button>Save extra key</button>
     </form>
   </section>
 
@@ -93,6 +103,20 @@
     <div class="row actions"><button class="main">Save</button><button type="button" id="cancel-edit">Cancel</button><button type="button" id="delete">Delete</button></div>
   </form>
 </main>
+
+<dialog id="key-dialog" aria-labelledby="key-title">
+  <form id="key-form" autocomplete="off">
+    <h2 id="key-title" style="margin-top:0"></h2>
+    <p id="key-help"></p>
+    <div id="key-import">
+      <label><span>Key file</span><input type="file" name="file"></label>
+      <label><span>Or paste the private key</span><textarea name="key" rows="5" spellcheck="false"></textarea></label>
+    </div>
+    <label><span>Passphrase</span><input name="passphrase" type="password" autocomplete="new-password"><small id="passphrase-help"></small></label>
+    <p class="bad" role="alert"></p>
+    <div class="row"><button class="main" id="key-submit"></button><button type="button" id="key-close">Cancel</button></div>
+  </form>
+</dialog>
 
 <dialog id="usb" aria-labelledby="usb-title">
   <h2 id="usb-title" style="margin-top:0">Install over USB</h2>
@@ -175,6 +199,7 @@ function draw() {
   const focused = document.activeElement?.dataset?.key;
   $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("p", { textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
   drawBackups();
+  drawKeys();
   if (focused) document.querySelector(`[data-key="${focused}"]`)?.focus();
   $("wifi-set").textContent = state.wifi.set ? "A password is saved. Leave empty to keep it." : "";
   if (document.activeElement?.form !== wifi && !wifi.dataset.dirty) wifi.ssid.value = state.wifi.ssid;
@@ -305,6 +330,69 @@ wifi.onsubmit = async (event) => {
   wifi.password.value = "";
   await load();
   say("Wi-Fi saved.");
+};
+
+/* --- Keys --- */
+const extra = $("extra"), keyForm = $("key-form");
+let keyAction;
+function drawKeys() {
+  const { keys } = state;
+  $("public-key").value = keys.public;
+  $("key-info").textContent = `${keys.fingerprint}${keys.earlier ? `. ${keys.earlier === 1 ? "An earlier key is" : `${keys.earlier} earlier keys are`} kept for controllers that do not know this one yet.` : ""}`;
+  $("extra-info").textContent = keys.extra_fingerprint || "Usually the public key of your other Home Assistant, which may then update these controllers too.";
+  if (!extra.dataset.dirty) extra.key.value = keys.extra;
+}
+extra.oninput = () => { extra.dataset.dirty = "1"; };
+extra.onsubmit = async (event) => {
+  event.preventDefault();
+  const alert = extra.querySelector("[role=alert]");
+  alert.textContent = "";
+  try { await send("extra-key", null, { key: extra.key.value }); } catch (error) { alert.textContent = error.message; return; }
+  delete extra.dataset.dirty;
+  await load();
+  say(state.keys.extra ? "Extra key saved." : "Extra key removed.");
+};
+$("copy-key").onclick = async () => {
+  const field = $("public-key");
+  field.select();
+  // The clipboard is only available with https; the older command also works without.
+  try { await navigator.clipboard.writeText(field.value); } catch { document.execCommand("copy"); }
+  $("copy-key").textContent = "Copied";
+  setTimeout(() => { $("copy-key").textContent = "Copy public key"; }, 2000);
+};
+function openKeys(action) {
+  keyAction = action;
+  const importing = action === "import-key";
+  keyForm.reset();
+  keyForm.querySelector("[role=alert]").textContent = "";
+  $("key-title").textContent = importing ? "Import private key" : "Export private key";
+  $("key-help").textContent = importing
+    ? "It replaces this Home Assistant's key. The current key is kept for controllers that do not know the new one yet."
+    : "Anyone with this file can install firmware on your controllers. Keep it safe: without the key, they can only be updated over USB.";
+  $("key-import").hidden = !importing;
+  $("passphrase-help").textContent = importing ? "Only if the key has one." : "Protects the file. Recommended.";
+  $("key-submit").textContent = importing ? "Import" : "Export";
+  $("key-dialog").showModal();
+}
+$("export-key").onclick = () => openKeys("export-key");
+$("import-key").onclick = () => openKeys("import-key");
+$("key-close").onclick = () => $("key-dialog").close();
+$("key-dialog").onclose = () => keyForm.reset(); // do not leave a private key in the page
+keyForm.onsubmit = async (event) => {
+  event.preventDefault();
+  const alert = keyForm.querySelector("[role=alert]");
+  alert.textContent = "";
+  try {
+    const [file] = keyForm.file.files;
+    const answer = await send(keyAction, null, { key: file ? await file.text() : keyForm.key.value, passphrase: keyForm.passphrase.value });
+    if (answer.key) {
+      const link = el("a", { href: URL.createObjectURL(new Blob([answer.key], { type: "application/octet-stream" })), download: "better-wled-key" });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    }
+  } catch (error) { alert.textContent = error.message; return; }
+  $("key-dialog").close();
+  if (keyAction === "import-key") { await load(); say("Key imported. Update your controllers once, so that they trust it."); }
 };
 
 /* --- USB: runs in this browser, so the device is plugged into this computer --- */

@@ -1,6 +1,6 @@
 """Builds WLED on this machine and installs it over USB (from the browser) or over the network.
 
-/data/firmware.json      Wi-Fi details and the devices to build for
+/data/firmware.json      Wi-Fi details, the private keys and the devices to build for
 /data/backups            saved settings and firmware, one zip file each
 /data/cache/source       WLED at the version being built
 /data/cache/platformio   compilers
@@ -27,6 +27,8 @@ import zipfile
 
 import aiohttp
 from aiohttp import web
+
+import trust
 
 log = logging.getLogger("better_wled.firmware")
 
@@ -180,7 +182,37 @@ DEFAULTS = (
     # Home Assistant and the controllers are often on separate networks (VLANs). WLED still refuses
     # updates from public addresses.
     ("wled00/wled.h", r"(bool otaSameSubnet\s+_INIT\()\w+\)", r"\1false)"),
+    # Check the signature of an update before anything else is done with it.
+    ("wled00/ota_update.cpp", r'#include "wled.h"\n(?:#include "better_trust.h"\n)?',
+     '#include "wled.h"\n#include "better_trust.h"\n'),
+    ("wled00/ota_update.cpp",
+     r"(if \(context->replySent \|\| \(context->errorMessage.length\(\)\)\) return;\n)(?:.*betterTrustCheck.*\n)?",
+     r"\1  if (const char* refusal = betterTrustCheck(request, index, data, len, isFinal)) "
+     "{ context->errorMessage = refusal; return; }\n"),
+    ("wled00/wled_server.cpp", r'#include "wled.h"\n(?:#include "better_trust.h"\n)?',
+     '#include "wled.h"\n#include "better_trust.h"\n'),
+    ("wled00/wled_server.cpp", r"(\n  createEditHandler\(\); // initialize)(.*\n)(?:  betterTrustInit.*\n)?",
+     r"\1\2  betterTrustInit(server);\n"),
+    # Close the other ways to replace the firmware: the bootloader, going back to the previous
+    # firmware (which may not check signatures) and Arduino's own update service.
+    ("wled00/wled_server.cpp",
+     r"#if (?:false && )?defined\(ARDUINO_ARCH_ESP32\) && !defined\(WLED_DISABLE_OTA\)(\n  // ESP32 bootloader)",
+     r"#if false && defined(ARDUINO_ARCH_ESP32) && !defined(WLED_DISABLE_OTA)\1"),
+    ("wled00/wled_server.cpp", r'if \((?:false && )?request->hasArg\("revert"\)', 'if (false && request->hasArg("revert")'),
+    ("wled00/wled.cpp", r"if \((?:false && )?aOtaEnabled\) ArduinoOTA.begin", "if (false && aOtaEnabled) ArduinoOTA.begin"),
 )
+TRUST_CODE = {
+    f"src/dependencies/micro-ecc/{path.name}" if path.parent.name == "micro-ecc" else path.name:
+        path.read_text()
+    for path in sorted((HERE / "trust").rglob("*.*"))
+}
+
+
+def write_changed(path: pathlib.Path, text: str) -> None:
+    """An untouched file is not compiled again."""
+    if not path.exists() or path.read_text() != text:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
 
 
 def change_defaults(source: pathlib.Path) -> None:
@@ -190,8 +222,9 @@ def change_defaults(source: pathlib.Path) -> None:
         text, count = re.subn(pattern, new, old)
         if count != 1:
             raise Failed(f"This WLED version has changed {name}. Better WLED needs an update.")
-        if text != old:  # an untouched file is not compiled again
-            path.write_text(text)
+        write_changed(path, text)
+    for name, code in TRUST_CODE.items():
+        write_changed(source / "wled00" / name, code)
 
 
 def my_config(device: dict, wifi: dict) -> str:
@@ -293,9 +326,14 @@ class Firmware:
         self.refresh_devices = refresh_devices
         self.file = DATA / "firmware.json"
         self.cache = DATA / "cache"
-        self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {}}
+        self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
+                     "keys": [], "extra_key": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
+        # The first key is in use. Earlier ones still work for controllers that do not know it yet.
+        if not self.data["keys"]:
+            self.data["keys"] = [trust.create()]
+            self.save()
         self.jobs: list[Job] = []
         self.wake = asyncio.Event()
         self.running: asyncio.Task | None = None
@@ -398,8 +436,65 @@ class Firmware:
     def fingerprint(self, device: dict, tag: str) -> str:
         """Changes when the firmware would."""
         return hashlib.sha256(
-            f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}\n{DEFAULTS}".encode()
+            f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}\n{DEFAULTS}"
+            f"\n{TRUST_CODE}\n{trust.header(self.trusted())}".encode()
         ).hexdigest()
+
+    # --- Keys ----------------------------------------------------------------------------------
+
+    def trusted(self) -> list:
+        """The public keys that go into the firmware."""
+        keys = [trust.load_private(self.data["keys"][0]).public_key()]
+        if self.data["extra_key"]:
+            keys.append(trust.load_public(self.data["extra_key"]))
+        return keys
+
+    def public_keys(self) -> dict:
+        own, *extra = self.trusted()
+        return {
+            "public": trust.public_text(own), "fingerprint": trust.fingerprint(own),
+            "extra": self.data["extra_key"],
+            "extra_fingerprint": trust.fingerprint(extra[0]) if extra else "",
+            "earlier": len(self.data["keys"]) - 1,
+        }
+
+    def import_key(self, body: dict) -> None:
+        key = trust.load_private(str(body.get("key") or ""), str(body.get("passphrase") or ""))
+        new = trust.private_text(key)
+        others = [k for k in self.data["keys"] if trust.load_private(k).public_key() != key.public_key()]
+        self.data["keys"] = [new, *others]
+        if self.data["extra_key"] and trust.load_public(self.data["extra_key"]) == key.public_key():
+            self.data["extra_key"] = ""
+
+    def set_extra_key(self, body: dict) -> None:
+        text_ = str(body.get("key") or "").strip()
+        if not text_:
+            self.data["extra_key"] = ""
+            return
+        key = trust.load_public(text_)
+        if key == self.trusted()[0]:
+            raise Invalid("This is this Home Assistant's own key. Paste the public key of the other one.")
+        self.data["extra_key"] = trust.public_text(key)
+
+    async def ask_trust(self, host: str) -> dict | None:
+        """The keys a controller trusts and a fresh challenge; None if it does not check signatures."""
+        async with self.app["http"].get(f"http://{host}/better/trust") as response:
+            if response.status != 200:
+                return None
+            answer = await response.json(content_type=None)
+            if not re.fullmatch(r"[0-9a-f]{32}", str(answer["challenge"])):
+                raise ValueError("unexpected challenge")
+            return answer
+
+    def key_for(self, answer: dict):
+        for saved in self.data["keys"]:
+            key = trust.load_private(saved)
+            if trust.key_id(key.public_key()) in answer["keys"]:
+                return key
+        raise Failed(
+            "The controller trusts the key of another Home Assistant. Import that key here, or add "
+            "this one there as the extra key and update the controller from there once."
+        )
 
     def image(self, device_id: str) -> dict | None:
         path = self.cache / "images" / device_id / "image.json"
@@ -439,6 +534,7 @@ class Firmware:
             "controllers": [c for c in controllers if c["mac"] not in linked],
             "jobs": self.public_jobs(),
             "backups": self.list_backups(),
+            "keys": self.public_keys(),
         }
 
     def public_jobs(self) -> list[dict]:
@@ -586,6 +682,8 @@ class Firmware:
         if "WLED_USE_MY_CONFIG" not in (source / "platformio.ini").read_text():
             raise Failed(f"WLED {tag} no longer supports built-in settings. Better WLED needs an update.")
         change_defaults(source)
+        keys = self.trusted()
+        write_changed(source / "wled00/better_keys.h", trust.header(keys))
         first = not (self.cache / "platformio/platforms").exists()
         job.step = "Building" + (" (the first time also downloads the compilers)" if first else "")
         environment = f"better_{device['board']}"
@@ -593,17 +691,20 @@ class Firmware:
         job.step = "Preparing the files"
         await self.command(job, "pio", "run", "-e", environment, "-t", "idedata", cwd=source, board=device["board"])
         await asyncio.to_thread(
-            self.collect, job.device, source / ".pio/build" / device["board"] / environment, tag, wifi, fingerprint
+            self.collect, job.device, source / ".pio/build" / device["board"] / environment, tag, wifi, fingerprint, keys
         )
 
     def collect(
-        self, device_id: str, built: pathlib.Path, tag: str, wifi: dict, fingerprint: str
+        self, device_id: str, built: pathlib.Path, tag: str, wifi: dict, fingerprint: str,
+        keys: list,
     ) -> None:
         """Keep the parts of a finished build, once they are known to be right."""
         firmware = (built / "firmware.bin").read_bytes()
         for value in (wifi["ssid"], wifi["password"]):
             if value and value.encode() + b"\0" not in firmware:
                 raise Failed("The Wi-Fi details did not end up in the firmware.")
+        if any(trust.der(key) not in firmware for key in keys):
+            raise Failed("The trusted keys did not end up in the firmware.")
         extra = json.loads((built / "idedata.json").read_text()).get("extra", {})
         parts = [(int(part["offset"], 0), pathlib.Path(part["path"]).read_bytes())
                  for part in extra.get("flash_images", [])]
@@ -651,6 +752,9 @@ class Firmware:
         after = await self.send(job, controller["host"], firmware, image["chip"], image["version"])
         if "repo" in after and str(after["repo"]).lower() != OWN_BUILD:
             raise Failed("The controller restarted, but still runs its previous firmware.")
+        answer = await self.ask_trust(controller["host"])
+        if not answer or trust.key_id(self.trusted()[0]) not in answer["keys"]:
+            raise Failed("The controller was updated, but does not report this Home Assistant's key.")
         job.step = f"Done. Running WLED {after['ver']}"
 
     async def check_accepts(self, host: str, chip: str | None) -> dict:
@@ -660,12 +764,19 @@ class Firmware:
         async with self.app["http"].get(f"http://{host}/update") as response:
             if response.status != 200:
                 raise Failed(f"The controller refuses updates: {plain(await response.text())}")
+        if answer := await self.ask_trust(host):
+            self.key_for(answer)
         return info
 
     async def send(self, job: Job, host: str, firmware: bytes, chip: str, version: str) -> dict:
         """Install firmware and return what the controller says about itself afterwards."""
         before = await self.check_accepts(host, chip)
         job.step = "Sending the firmware. Keep the controller powered"
+        query = {}
+        if answer := await self.ask_trust(host):
+            query["signature"] = await asyncio.to_thread(
+                trust.sign, self.key_for(answer), str(before["mac"]).lower(), answer["challenge"], firmware
+            )
         form = aiohttp.FormData()
         form.add_field(
             "update", io.BytesIO(firmware), filename="firmware.bin",
@@ -673,7 +784,7 @@ class Firmware:
         )
         try:
             async with self.app["http"].post(
-                f"http://{host}/update", data=form,
+                f"http://{host}/update", params=query, data=form,
                 timeout=aiohttp.ClientTimeout(total=300, sock_connect=8),
             ) as response:
                 answer = plain(await response.text())
@@ -975,7 +1086,17 @@ async def change(request: web.Request) -> web.Response:
         if not isinstance(body, dict):
             raise Invalid("Unexpected request.")
         # These are about a controller or a backup; all others about a device in the list.
-        if action in ("upgrade", "backup", "dismiss") and re.fullmatch(r"[0-9a-f]{12}", device_id or ""):
+        if action == "export-key":
+            key = trust.load_private(firmware.data["keys"][0])
+            return web.json_response(
+                {"key": trust.private_text(key, str(body.get("passphrase") or ""))},
+                headers={"Cache-Control": "no-store"},
+            )
+        if action == "import-key":
+            firmware.import_key(body)
+        elif action == "extra-key":
+            firmware.set_extra_key(body)
+        elif action in ("upgrade", "backup", "dismiss") and re.fullmatch(r"[0-9a-f]{12}", device_id or ""):
             mac = device_id
             if action == "upgrade":
                 device_id = await firmware.upgrade(mac, body.get("wifi"))
@@ -1023,8 +1144,8 @@ async def change(request: web.Request) -> web.Response:
             await firmware.check_release(force=True)
         else:
             raise web.HTTPNotFound
-    except (Invalid, AttributeError, json.JSONDecodeError) as err:
-        message = str(err) if isinstance(err, Invalid) else "Unexpected request."
+    except (Invalid, trust.BadKey, AttributeError, json.JSONDecodeError) as err:
+        message = str(err) if isinstance(err, (Invalid, trust.BadKey)) else "Unexpected request."
         return web.json_response({"error": message}, status=400)
     firmware.save()
     return web.json_response({"id": device_id})
@@ -1074,6 +1195,6 @@ def setup(app: web.Application, refresh_devices) -> None:
     app.router.add_get("/firmware/offer/{id}", get_offer)
     app.router.add_get(r"/firmware/backups/{id:[\w-]+}.zip", get_backup)
     app.router.add_get(r"/firmware/files/{id:\w+}/{file:manifest\.json|factory\.bin|firmware\.bin}", get_file)
-    app.router.add_post(r"/firmware/{action:\w+}", change)
+    app.router.add_post(r"/firmware/{action:[\w-]+}", change)
     app.router.add_post(r"/firmware/{action:\w+}/{id:[\w-]+}", change)
     app.router.add_static("/firmware/usb", HERE / "usb")

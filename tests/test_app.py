@@ -12,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
+import firmware  # noqa: E402
 from fake_wled import FakeWLED  # noqa: E402
 
 INGRESS = "/api/hassio_ingress/abc_DEF-123"
@@ -31,6 +32,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             {"name": name, "host": host} for name, host in zip(("Desk", "Old", "Off", "Bad"), hosts)
         ]}))
         better_wled.OPTIONS = options
+        firmware.DATA = options.parent
         better_wled.SUPERVISOR_TOKEN = None
         self.client = TestClient(TestServer(better_wled.create_app()), headers={"X-Ingress-Path": INGRESS})
         await self.client.start_server()
