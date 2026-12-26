@@ -55,7 +55,10 @@ python scripts/build_ui.py v16.1.0
 
 The last command needs Node.js 20 or later.
 
-The pages in `better_wled/ui` are part of [WLED](https://github.com/wled/WLED), licensed under the
-[EUPL 1.2](better_wled/ui/LICENSE).
+## Licence
+
+Better WLED is licensed under the [EUPL 1.2 or later](LICENSE), the same licence as WLED. The pages in
+`better_wled/ui` are part of [WLED](https://github.com/wled/WLED), copyright Christian Schwinne and
+WLED contributors ([licence](better_wled/ui/LICENSE)).
 
 This is an independent project, not made or supported by the WLED team.
