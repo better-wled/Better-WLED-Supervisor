@@ -86,6 +86,7 @@ it has one, no LED output, button or relay is active. Then it starts straight aw
   while Home Assistant or your router is still starting.
 - **Home Assistant stops later:** the lights keep working, because a controller only asks when it starts.
 - **The controller has a PIN:** the app asks for it when it needs it, and saves it in Home Assistant.
+  Installing Better WLED on a regular WLED removes its PIN. You can set a new one under **Edit > Advanced**.
   To save changes it unlocks the controller for a moment, and locks it again.
 - **You replace a board:** choose **Install over USB** at the device and connect the new one. It gets the old one's
   configuration.

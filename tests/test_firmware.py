@@ -407,7 +407,16 @@ class FirmwareTest(Base):
             self.assertEqual((await self.finished(one))["state"], "done")
         self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
         self.assertIn("Done: Done. Running", await (await self.client.get(f"/firmware/log/{one}")).text())
-        # Known from now on, also to go back.
+        # The old PIN is gone, and nothing else on that page changed.
+        self.assertEqual((self.wled.pin, self.wled.security, app.data["pins"]), ("", {"SU"}, {}))
+        self.assertIn("old PIN is removed", (await self.finished(one))["step"])
+        # One that was set in the app stays at the next update.
+        self.wled.pin, self.wled.locked, self.wled.info["uptime"] = "1234", True, 500
+        app.data["pins"][self.wled.info["mac"]] = "1234"
+        with unittest.mock.patch.object(app, "backup"):  # within the same second, it would replace the first one
+            await self.post(f"update/{one}")
+            self.assertEqual((await self.finished(one))["state"], "done")
+        self.assertEqual((self.wled.pin, app.data["pins"]), ("1234", {self.wled.info["mac"]: "1234"}))
         self.wled.locked, self.wled.info["uptime"] = True, 500
         [backup] = (await self.state())["backups"]
         await self.post(f"restore/{backup['id']}")
@@ -419,6 +428,20 @@ class FirmwareTest(Base):
         self.wled.info["ver"] = "16.1.0"
         await self.client.post(f"/d/{listed['id']}/settings/time", data={"PIN": "5678"}, allow_redirects=False)
         self.assertEqual(app.data["pins"], {self.wled.info["mac"]: "5678"})
+
+    async def test_pin_that_cannot_be_removed(self):
+        """The firmware is installed all the same."""
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        app = self.client.app["firmware"]
+        self.trust_known(app)
+        one = await self.add_existing()
+        self.wled.pin, self.wled.locked = "1234", True
+        with unittest.mock.patch.object(app, "set_pin", side_effect=TimeoutError):
+            await self.post(f"update/{one}", {"pin": "1234"})
+            job = await self.finished(one)
+        self.assertEqual(job["state"], "done")
+        self.assertIn("could not be removed", job["step"])
+        self.assertEqual(app.data["pins"], {self.wled.info["mac"]: "1234"})
 
     async def test_no_way_back_without_the_download(self):
         mac = (await self.offer())["mac"]

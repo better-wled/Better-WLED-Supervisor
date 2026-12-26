@@ -143,7 +143,7 @@
   }
 
   /* When the page has its values: they come as a script. Until then, do not show what is about to be hidden. */
-  const wait = make("style", { textContent: "body { visibility: hidden; } .better-heading { margin: 24px 0 4px; } [inert] input, [inert] select { color: #999; background: #2a2a2a; }" });
+  const wait = make("style", { textContent: "body { visibility: hidden; } .better-heading { margin: 24px 0 4px; } " + (page === "settings" ? "body { height: auto !important; padding: 24px 0 40px; } " : "body { padding-bottom: 24px; } ") + "[inert] input, [inert] select { color: #999; background: #2a2a2a; }" });
   document.head.append(wait);
   const start = () => { if (start.done) return; start.done = true; try { pages[page]?.(); } finally { wait.textContent = wait.textContent.replace(/^body.*?}/, ""); } };
   if (page === "settings") document.addEventListener("DOMContentLoaded", start);

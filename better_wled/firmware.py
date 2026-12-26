@@ -1255,8 +1255,32 @@ class Firmware:
         answer = await self.ask_trust(controller["host"])
         if not answer or trust.key_id(self.trusted()[0]) not in answer["keys"]:
             raise Failed("The controller was updated, but does not report this Home Assistant's key.")
+        done = f"Done. Running WLED {after['ver']} with Better WLED {after['better']}"
+        if not controller["ours"]:
+            done += await self.drop_pin(job, controller)
         self.sync.changed(controller["host"])
-        job.step = f"Done. Running WLED {after['ver']} with Better WLED {after['better']}"
+        job.step = done
+
+    async def drop_pin(self, job: Job, controller: dict) -> str:
+        """Remove the PIN that came along from the regular WLED. One set in this app later stays at updates."""
+        host = controller["host"]
+        try:
+            if await self.pin_state(host) == "none":
+                self.forget_pin(controller["mac"])
+                return ""
+            job.step = "Removing the old PIN"
+            async with self.sync.lock:
+                await self.unlock(host, controller["mac"])  # it locked itself when it restarted
+                await self.set_pin(controller, "")
+                if await self.pin_state(host) == "none":
+                    return ". Its old PIN is removed"
+        except (*NETWORK_ERRORS, Invalid) as err:
+            log.warning("Could not remove the PIN: %r", err)
+        return ". Its old PIN could not be removed; you can do that under Edit > Advanced"
+
+    def forget_pin(self, mac: str) -> None:
+        if self.data["pins"].pop(mac, None):
+            self.save()
 
     async def check_accepts(self, host: str, chip: str | None) -> dict:
         info = await self.info(host)

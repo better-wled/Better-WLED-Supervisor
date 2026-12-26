@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.1
+
+- Installing Better WLED on a regular WLED now removes its old settings PIN. A PIN that you set in the app stays
+- More space at the top and bottom of the settings pages
+
 ## 1.10.0
 
 For controllers with Better WLED only; the regular WLED keeps its own pages:
