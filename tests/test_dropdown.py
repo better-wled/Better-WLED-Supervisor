@@ -1,0 +1,206 @@
+"""The list of controllers: found by their request for a configuration, added by hand, and removed."""
+
+import pathlib
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+ROOT = pathlib.Path(__file__).parent.parent
+sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
+import app as better_wled  # noqa: E402
+import firmware  # noqa: E402
+import home  # noqa: E402
+import sync  # noqa: E402
+import trust  # noqa: E402
+from fake_wled import FakeWLED  # noqa: E402
+
+MAC = "aabbccddeeff"
+
+
+class FakeHome:
+    """The part of Home Assistant's API that adds integrations, as in its config_entries.py and WLED's config flow."""
+
+    def __init__(self) -> None:
+        self.entries: dict[str, str] = {}  # host by MAC address
+        self.error, self.flows, self.down = "", 0, False
+
+    def app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_post("/config/config_entries/flow", self.start)
+        app.router.add_post("/config/config_entries/flow/{id}", self.finish)
+        app.router.add_delete("/config/config_entries/flow/{id}", self.stop)
+        return app
+
+    async def start(self, request):
+        if self.down:
+            return web.Response(status=502)
+        assert request.headers["Authorization"] == "Bearer token" and await request.json() == {"handler": "wled"}
+        self.flows += 1
+        return web.json_response({"type": "form", "flow_id": "abc", "step_id": "user", "errors": {}})
+
+    async def finish(self, request):
+        host = (await request.json())["host"]
+        if self.error:
+            return web.json_response({"type": "form", "flow_id": "abc", "errors": {"base": self.error}})
+        self.flows -= 1
+        known = MAC in self.entries
+        self.entries[MAC] = host
+        return web.json_response({"type": "abort", "reason": "already_configured"} if known else {"type": "create_entry"})
+
+    async def stop(self, request):
+        self.flows -= 1
+        return web.json_response({"message": "Flow aborted"})
+
+
+class DropdownTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.wled, self.ha = FakeWLED("Desk"), FakeHome()
+        self.servers = [TestServer(self.wled.app()), TestServer(self.ha.app())]
+        for server in self.servers:
+            await server.start_server()
+        self.host = f"127.0.0.1:{self.servers[0].port}"
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        better_wled.OPTIONS, firmware.DATA, sync.PORT = folder / "options.json", folder, 0
+        self.enterContext(unittest.mock.patch.object(home, "SUPERVISOR_TOKEN", "token"))
+        self.enterContext(unittest.mock.patch.object(home, "HA_API", str(self.servers[1].make_url("")).rstrip("/")))
+        self.enterContext(unittest.mock.patch.object(home, "discover", self.discover))
+        self.enterContext(unittest.mock.patch.object(firmware, "LOCATE_WAITS", (0, 0.05)))
+        self.nearby = []
+        self.client = TestClient(TestServer(better_wled.create_app()))
+        await self.client.start_server()
+        self.firmware = self.client.app["firmware"]
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        for server in self.servers:
+            await server.close()
+
+    async def discover(self):
+        return [{"name": "Desk in HA", "host": host, "mac": mac} for mac, host in self.ha.entries.items()], self.nearby
+
+    async def names(self):
+        return [device["name"] for device in await (await self.client.get("/devices")).json()]
+
+    async def post(self, action, body=None, status=200):
+        response = await self.client.post(f"/firmware/{action}", json=body or {})
+        answer = await response.json()
+        self.assertEqual(response.status, status, answer)
+        return answer.get("error") or answer.get("message")
+
+    async def dropdown(self):
+        return (await (await self.client.get("/firmware/state")).json())["dropdown"]
+
+    def installed(self, name="Attic", mac=""):
+        """A device of this app, that now starts for the first time."""
+        self.wled.info["repo"] = "better-wled/Better-WLED"
+        self.wled.keys, self.wled.device = [trust.load_private(self.firmware.data["keys"][0]).public_key()], "one"
+        self.firmware.data["devices"]["one"] = {
+            "name": name, "mac": mac, "board": "esp32dev", "hostname": "", "ip": "", "ap_password": "",
+            "wifi": {"ssid": "", "password": ""}, "usermods": "", "defines": "", "espnow": False,
+        }
+
+    async def starts(self, address=None):
+        """What the port for controllers does when one asks; the address of the fake has a port."""
+        self.firmware.came("one", MAC, address or self.host)
+        await self.firmware.locating["one"]
+
+    async def test_new_device_is_found(self):
+        self.installed()
+        self.assertEqual(await self.names(), [])
+        # The request itself is what tells the address.
+        with unittest.mock.patch.object(self.firmware, "came") as came:
+            async with self.client.session.get(
+                f"http://127.0.0.1:{self.firmware.sync.listening}/sync/one",
+                params={"mac": MAC, "nonce": "0" * 32, "keys": trust.key_id(self.wled.keys[0])},
+            ) as response:
+                self.assertEqual(response.status, 200)
+            came.assert_called_once_with("one", MAC, "127.0.0.1")
+        await self.starts()
+        self.assertEqual(self.firmware.data["devices"]["one"]["mac"], MAC)
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+        self.assertEqual(await self.names(), ["Desk in HA"])
+        self.assertEqual([e["pending"] for e in self.firmware.data["added"]], [False])
+        # Removed in Home Assistant: still here, and not added there again.
+        self.ha.entries.clear()
+        await self.starts()
+        self.assertEqual((self.ha.entries, await self.names()), ({}, ["Attic"]))
+        self.firmware.data["added"][0]["host"] = "127.0.0.1:1"  # nor when it gets another address
+        await self.starts()
+        self.assertEqual((self.ha.entries, self.firmware.data["added"][0]["host"]), ({}, self.host))
+
+    async def test_new_address(self):
+        self.installed(mac=MAC)
+        self.ha.entries[MAC] = "127.0.0.1:1"
+        await self.starts()
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+        [listed] = (await self.dropdown())["listed"]
+        self.assertEqual((listed["host"], listed["online"], listed["home"]), (self.host, True, True))
+
+    async def test_only_the_device_itself(self):
+        self.installed()
+        for change in (lambda: self.wled.info.update(mac="112233445566"), lambda: setattr(self.wled, "device", "two"),
+                       lambda: setattr(self.wled, "keys", [])):
+            self.installed()
+            self.wled.info["mac"] = MAC
+            change()
+            await self.starts()
+            self.assertEqual((await self.names(), self.ha.entries), ([], {}))
+        self.wled.info["mac"] = MAC
+        self.installed()
+        self.nearby.append({"name": "x", "host": self.host, "mac": MAC})
+        await self.starts("127.0.0.1:1")  # behind a router that hides it, but Home Assistant found it
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+
+    async def test_home_assistant_is_not_ready(self):
+        self.installed()
+        self.ha.down = True
+        await self.starts()
+        self.assertEqual((await self.names(), self.ha.entries), (["Attic"], {}))
+        self.ha.down, self.ha.error = False, "cannot_connect"
+        await self.firmware.sync.check()
+        self.assertEqual(self.ha.entries, {})
+        self.ha.error = ""
+        await self.firmware.sync.check()
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+
+    async def test_add_and_remove(self):
+        for wrong in ("", "a b", "evil/../x", "127.0.0.1:1", str(self.servers[1].make_url("/"))):
+            await self.post("add", {"host": wrong}, status=400)
+        self.ha.error = "unsupported_version"
+        self.assertIn("does not support", await self.post("add", {"host": f"http://{self.host}/"}))
+        self.assertEqual((await self.names(), self.ha.flows), (["Desk"], 0))
+        [listed] = (await self.dropdown())["listed"]
+        self.assertFalse(listed["home"])
+        # Not known elsewhere, so it is gone altogether.
+        await self.post(f"hide/{listed['id']}")
+        self.assertEqual((await self.dropdown())["listed"], [])
+        self.ha.error = ""
+        self.assertIn("and in Home Assistant", await self.post("add", {"host": self.host}))
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+        # Home Assistant keeps it, and it does not come back by itself.
+        await self.post(f"hide/{listed['id']}")
+        self.assertEqual((await self.names(), self.ha.entries), ([], {MAC: self.host}))
+        state = await (await self.client.get("/firmware/state")).json()
+        self.assertEqual((state["controllers"], state["dropdown"]["listed"][0]["hidden"]), ([], True))
+        await self.post(f"show/{listed['id']}")
+        self.assertEqual(await self.names(), ["Desk in HA"])
+        await self.post("hide/unknown", status=400)
+
+    async def test_removed_device_still_gets_care(self):
+        self.installed(mac=MAC)
+        await self.starts()
+        [listed] = (await self.dropdown())["listed"]
+        await self.post(f"hide/{listed['id']}")
+        self.assertEqual(await self.names(), [])
+        await self.firmware.sync.check()
+        self.assertTrue(self.firmware.sync.store.index("one"))  # its configuration is still kept
+        await self.starts()
+        self.assertEqual(await self.names(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

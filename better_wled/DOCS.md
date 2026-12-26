@@ -15,8 +15,8 @@ Choose **+ New Device** in the list of controllers, and one of these:
 - **Start blank:** only your global options are filled in.
 
 Check the form and choose **Install**. The app downloads the firmware, adds your settings and writes it to the
-device, which takes about a minute. It tells you when the device is connected. Then add the device to Home
-Assistant's WLED integration when it is discovered. Without a copied configuration, set up its LEDs under
+device, which takes about a minute. It tells you when the device is connected. The device is then in the
+dropdown and in Home Assistant's WLED integration. Without a copied configuration, set up its LEDs under
 **Config > LED & Hardware**. Until then, it uses no pins at all.
 
 USB needs Chrome or Edge on a computer, and Home Assistant opened with https. If that is not possible,
@@ -169,10 +169,17 @@ A backup has the settings and presets, not the firmware. When you restore one fr
 downloads that official version again.
 Passwords are not in a backup, because the controller does not hand them over.
 
-## Extra controllers
+## The controllers in the dropdown
 
-For controllers that are not in the integration, add a name and an IP address under
-**Configuration**, then restart the app.
+Choose **Add or Remove** in the dropdown:
+
+- **Add** a WLED by its IP address, or one that Home Assistant found on your network. It is added to Home
+  Assistant's WLED integration too.
+- **Remove** only takes it out of the dropdown. Home Assistant keeps it, and the app still keeps the
+  configuration of a controller with Better WLED. **Put back** undoes it.
+
+New devices are added when they first connect. If you delete one from the WLED integration later, the app does
+not add it there again until you choose **Add to Home Assistant**.
 
 ## Good to know
 

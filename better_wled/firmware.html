@@ -24,6 +24,7 @@
 		dialog { box-sizing: border-box; max-width: 500px; padding: 25px; border: 0; border-radius: 10px; background: #111; color: #fff; box-shadow: 0 4px 6px rgba(0,0,0,.3); }
 		dialog::backdrop { background: rgba(0,0,0,.7); }
 		dialog h2 { margin-top: 0; }
+		#dropdown { scroll-margin-top: 84px; }
 		progress { width: 100%; accent-color: #28f; }
 	</style>
 </head>
@@ -38,6 +39,16 @@
 		<button type="button" id="add">+ New Device</button><button type="button" id="check">Check for updates</button>
 	</div>
 	<div id="devices"></div>
+	<form id="dropdown" class="sec" autocomplete="off">
+		<h3>Controllers in the dropdown</h3>
+		<div id="listed"></div>
+		<div id="nearby"></div>
+		<hr class="sml">
+		<label>Add a WLED by its IP address: <input type="text" name="host" maxlength="64" placeholder="192.168.1.50" spellcheck="false" required></label><br>
+		<div class="err" role="alert"></div>
+		<button type="submit">Add</button><br>
+		<i>It is added to Home Assistant's WLED integration too. New devices are added by themselves when they connect. Remove only takes a controller out of the dropdown; Home Assistant keeps it.</i>
+	</form>
 	<div class="sec">
 		<h3>Backups</h3>
 		<i>Copies of settings and presets, saved before every update. The last five of each controller are kept. Passwords are not included.</i>
@@ -237,6 +248,10 @@ async function load() {
     if (controller) convert(controller); else openStart();
   }
   if (edit.hidden && $("start").hidden) $("list").hidden = false;
+  if (location.hash === "#dropdown") {
+    history.replaceState(null, "", location.pathname);
+    $("dropdown").scrollIntoView();
+  }
   if (state.jobs.some(busy)) poll();
 }
 
@@ -282,6 +297,7 @@ function draw() {
   const focused = document.activeElement?.dataset?.key;
   const rows = [...devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)), ...state.controllers.map(found)];
   $("devices").replaceChildren(...(rows.length ? rows : [el("div", { className: "sec", textContent: "No devices yet." })]));
+  drawDropdown();
   drawBackups();
   drawKeys();
   drawHome();
@@ -563,6 +579,43 @@ wifi.onsubmit = async (event) => {
   showToast("Global options saved.");
 };
 
+/* --- The dropdown --- */
+const dropdown = $("dropdown");
+function drawDropdown() {
+  const { listed, nearby } = state.dropdown;
+  const line = (name, about, ...buttons) => el("p", {}, el("b", { textContent: name }), el("br"), about, el("br"), ...buttons);
+  const button = (text, key, run) => {
+    const b = el("button", { type: "button", textContent: text });
+    b.dataset.key = `${key}-${text}`;
+    b.onclick = async () => {
+      b.disabled = true;
+      let answer, failed;
+      try { answer = await run(); } catch (error) { failed = error; }
+      await load();
+      if (failed || answer.message) showToast(failed?.message || answer.message, Boolean(failed));
+    };
+    return b;
+  };
+  const about = (d) => `${d.host}. ${d.online ? "" : "Not responding. "}${d.home ? "In Home Assistant." : "Not in Home Assistant's WLED integration."}`;
+  const visible = listed.filter((d) => !d.hidden), hidden = listed.filter((d) => d.hidden);
+  $("listed").replaceChildren(
+    ...(visible.length ? visible.map((d) => line(d.name, about(d), button("Remove", d.id, () => send("hide", d.id)), ...(d.home || !d.online ? [] : [button("Add to Home Assistant", d.id, () => send("integrate", d.id))]))) : [el("p", { textContent: "None yet." })]),
+    ...(hidden.length ? [el("h3", { textContent: "Removed" }), ...hidden.map((d) => line(d.name, about(d), button("Put back", d.id, () => send("show", d.id))))] : []));
+  $("nearby").replaceChildren(...(nearby.length ? [el("h3", { textContent: "Found on your network" }), ...nearby.map((d) => line(d.name, `${d.host}.`, button("Add", d.mac, () => send("add", null, { host: d.host }))))] : []));
+}
+dropdown.onsubmit = async (event) => {
+  event.preventDefault();
+  const alert = dropdown.querySelector("[role=alert]"), submit = dropdown.querySelector("[type=submit]");
+  alert.textContent = "";
+  submit.disabled = true;
+  try {
+    const { message } = await send("add", null, { host: dropdown.host.value });
+    dropdown.reset();
+    await load();
+    showToast(message);
+  } catch (error) { alert.textContent = error.message; } finally { submit.disabled = false; }
+};
+
 /* --- Configuration --- */
 const home = $("home");
 function drawHome() {
@@ -740,13 +793,16 @@ async function install(job) {
     $("usb-close").disabled = false;
     await usb.close();
     step("Installed. It restarts and connects to your WiFi…");
-    for (let tries = 0; tries < 45 && job === installing; tries++) {
+    let asked = false;
+    for (let tries = 0; tries < 60 && job === installing; tries++) {
       await new Promise((done) => setTimeout(done, 2000));
       try {
         const now = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
-        if (now?.configuration.asked !== before) { step(`Done. ${job.name} is connected and has its configuration.`); await load(); return; }
+        if (now?.configuration.asked !== before && !asked) { asked = true; step("Connected. Adding it to your controllers…"); }
+        if (asked && now?.controller) { step(`Done. ${job.name} is connected at ${now.controller.host} and in the dropdown.`); await load(); return; }
       } catch { /* ask again */ }
     }
+    if (asked) { step(`${job.name} is connected and has its configuration, but this app cannot reach it. Look up its IP address in your router and add it under Controllers in the dropdown.`); return; }
     step("Installed, but it has not reached Home Assistant yet. Check the WiFi name and password under Edit, and that it is in range.");
   } catch (error) {
     bar.hidden = true;

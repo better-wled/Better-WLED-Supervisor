@@ -194,6 +194,7 @@ class Sync:
             trust.sign, key, mac, nonce, text.encode(), trust.CONFIGURATION
         )
         self.asked[device_id] = time.time()
+        self.firmware.came(device_id, mac, request.remote or "")
         log.info("%s asked for its configuration: %s", self.firmware.data["devices"][device_id]["name"],
                  "nothing saved yet" if not index
                  else "unchanged" if request.query.get("have") == index["revision"] else "sent")
@@ -335,6 +336,7 @@ class Sync:
 
     async def check(self) -> None:
         """Catch changes made elsewhere, and controllers that started without their configuration."""
+        await self.firmware.integrate()
         for controller in await self.firmware.controllers():
             if not controller["ours"]:
                 continue

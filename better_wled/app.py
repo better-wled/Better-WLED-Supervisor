@@ -1,7 +1,7 @@
 """One WLED interface for every controller, inside Home Assistant.
 
 /                 opens the controller used last
-/devices          the controllers, as JSON
+/devices          the controllers in the dropdown, as JSON
 /firmware/        building and installing firmware (firmware.py)
 /d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/ or an own build,
                   and everything else (JSON API, settings, WebSocket) from the controller
@@ -26,13 +26,12 @@ from aiohttp import WSMsgType, web
 from yarl import URL
 
 import firmware
+import home
 
 log = logging.getLogger("better_wled")
 
 HERE = pathlib.Path(__file__).parent
 OPTIONS = pathlib.Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
-HA_WEBSOCKET = os.environ.get("HA_WEBSOCKET", "ws://supervisor/core/websocket")
-SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
 # Home Assistant checks who may open the app; only its Ingress proxy may talk to us.
 ALLOWED_CLIENTS = {"172.30.32.2", "127.0.0.1"}
 CONTROLLER_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError)
@@ -133,6 +132,9 @@ class Device:
         self.host = host
         self.id = re.sub(r"[^A-Za-z0-9]+", "-", host).strip("-")
         self._version = ""
+        self.mac = ""
+        self.home = False  # in Home Assistant's WLED integration
+        self.hidden = False  # taken out of the dropdown
         self.ours = False  # Better WLED's firmware, which has no pages of its own
         self._checked = float("-inf")
         self._lock = asyncio.Lock()
@@ -152,47 +154,37 @@ class Device:
             return self._version
 
 
-async def discover() -> list[tuple[str, str]]:
-    """Name and address of the controllers in Home Assistant's WLED integration."""
-    if not SUPERVISOR_TOKEN:
-        return []
-    async with (
-        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session,
-        session.ws_connect(HA_WEBSOCKET, max_msg_size=0) as ws,
-    ):
-        await ws.receive_json()
-        await ws.send_json({"type": "auth", "access_token": SUPERVISOR_TOKEN})
-        if (await ws.receive_json())["type"] != "auth_ok":
-            raise ValueError("Home Assistant refused the connection")
-        await ws.send_json({"id": 1, "type": "config/device_registry/list"})
-        answer = await ws.receive_json()
-        if not answer.get("success"):
-            raise ValueError(f"Home Assistant did not list its devices: {answer.get('error')}")
-    found = []
-    for entry in answer["result"]:
-        host = (entry.get("configuration_url") or "").partition("://")[2].strip("/")
-        if host and any(identifier[0] == "wled" for identifier in entry["identifiers"]):
-            found.append((entry.get("name_by_user") or entry.get("name") or host, host))
-    return found
-
-
 async def refresh_devices(app: web.Application) -> None:
-    """Devices from the app's options, plus those Home Assistant knows."""
+    """All controllers: from the app's options, from Home Assistant, and those this app added itself."""
     options = json.loads(OPTIONS.read_text()) if OPTIONS.exists() else {}
-    listed = [(entry["name"], entry["host"]) for entry in options.get("devices", [])]
+    listed = [{"name": entry["name"], "host": entry["host"], "mac": ""} for entry in options.get("devices", [])]
     try:
-        app["discovered"][:] = await discover()
+        app["discovered"], app["nearby"] = await home.discover()
     except (*CONTROLLER_ERRORS, KeyError, TypeError) as err:
         log.warning("Could not get controllers from Home Assistant: %r", err)
-    devices = {}
-    for name, host in listed + app["discovered"]:
-        if not re.fullmatch(r"[\w.-]+(:\d+)?", host):
+    data = app["firmware"].data if "firmware" in app else {"added": [], "hidden": [], "devices": {}}
+    names = {device["mac"]: device["name"] for device in data["devices"].values() if device["mac"]}
+    added = [{**entry, "name": names.get(entry["mac"], entry["name"])} for entry in data["added"]]
+    # Until Home Assistant has the new address of a controller, this app's is the right one.
+    fresh, settled = [e for e in added if e["pending"]], [e for e in added if not e["pending"]]
+    devices, macs = {}, set()
+    for entry in listed + fresh + app["discovered"] + settled:
+        name, host, mac = entry["name"], entry["host"], entry["mac"]
+        if not firmware.HOST.fullmatch(host):
             log.warning("Ignoring %s: %r is not a host name or IP address", name, host)
             continue
         device = Device(name, host)
+        if mac and mac in macs:
+            continue
         if device.id not in devices:  # the options come first, so their name wins
             devices[device.id] = app["devices"].get(device.id, device)
             devices[device.id].name = name
+        device = devices[device.id]
+        device.mac = mac or device.mac
+        macs.add(device.mac)
+    for device in devices.values():
+        device.home = any(device.host == e["host"] or device.mac and device.mac == e["mac"] for e in app["discovered"])
+        device.hidden = device.host in data["hidden"] or device.mac in data["hidden"]
     app["devices"].clear()
     app["devices"].update(devices)
 
@@ -248,7 +240,7 @@ async def list_devices(request: web.Request) -> web.Response:
     await refresh_devices(request.app)
     devices = sorted(request.app["devices"].values(), key=lambda device: device.name.lower())
     return web.json_response([
-        {"id": device.id, "name": device.name, "ours": device.ours} for device in devices
+        {"id": device.id, "name": device.name, "ours": device.ours} for device in devices if not device.hidden
     ])
 
 
@@ -423,7 +415,7 @@ async def sessions(app: web.Application):
 
 def create_app() -> web.Application:
     app = web.Application(middlewares=[only_ingress], client_max_size=16 * 1024**2)
-    app["devices"], app["discovered"] = {}, []
+    app["devices"], app["discovered"], app["nearby"] = {}, [], []
     app.cleanup_ctx.append(sessions)
     app.router.add_get("/", show_index)
     app.router.add_get("/devices", list_devices)

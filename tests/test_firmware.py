@@ -23,6 +23,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
 import firmware  # noqa: E402
+import home  # noqa: E402
 import image  # noqa: E402
 import pages  # noqa: E402
 import sync  # noqa: E402
@@ -145,7 +146,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         options = self.tmp / "options.json"
         host = f"127.0.0.1:{self.server.port}"
         options.write_text(json.dumps({"devices": [{"name": "Desk lamp", "host": host}]}))
-        better_wled.OPTIONS, better_wled.SUPERVISOR_TOKEN = options, None
+        better_wled.OPTIONS, home.SUPERVISOR_TOKEN = options, None
         firmware.DATA = self.tmp / "data"
         firmware.DATA.mkdir()
         firmware.FREE_SPACE = 0

@@ -1,5 +1,5 @@
 name: Better WLED
-version: "1.10.1"
+version: "1.11.0"
 slug: better_wled
 description: One WLED interface for all your controllers, and easy firmware installs
 url: https://github.com/better-wled/Better-WLED-Supervisor
@@ -8,7 +8,7 @@ arch:
   - amd64
 startup: application
 boot: auto
-# Reads your controllers from Home Assistant's WLED integration.
+# Reads your controllers from Home Assistant's WLED integration, and adds new ones to it.
 homeassistant_api: true
 homeassistant_api_proxy: true
 # To find the address that controllers can reach this app at.

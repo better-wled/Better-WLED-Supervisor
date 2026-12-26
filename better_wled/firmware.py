@@ -38,6 +38,7 @@ import zipfile
 import aiohttp
 from aiohttp import web
 
+import home
 import image
 import pages
 import sync
@@ -84,6 +85,8 @@ BUILD_TIMEOUT = 8 * 3600
 CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3"}
 TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NOT_NOW = 24 * 3600  # how long "Not now" lasts
+HOST = re.compile(r"[\w.-]+(:\d+)?")
+LOCATE_WAITS = (4, 6, 10, 20, 40, 60)  # seconds; a controller asks for its configuration before it can answer itself
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
 
 POWERS = (78, 76, 74, 68, 60, 52, 44, 34, 28, 20, 8)  # as in WLED's WiFi settings, in quarters of a dBm
@@ -397,7 +400,8 @@ class Firmware:
         self.file = DATA / "firmware.json"
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
-                     "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {}, "address": "", "detected": ""}
+                     "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
+                     "added": [], "hidden": [], "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
@@ -412,6 +416,7 @@ class Firmware:
         self.check_error = ""
         self.checked = float("-inf")
         self.taken: dict[str, dict] = {}  # configurations read for the new device form, by a random name
+        self.locating: dict[str, asyncio.Task] = {}  # by device
         self.preparing = ""  # a WLED release whose ready-made firmware is not there yet
         self.check_lock = asyncio.Lock()
 
@@ -469,6 +474,7 @@ class Firmware:
         async def ask(device) -> dict | None:
             try:
                 info = await self.info(device.host)
+                device.mac = home.clean_mac(info["mac"])
                 return {
                     "id": device.id, "name": device.name, "host": device.host,
                     "mac": str(info["mac"]).lower(), "version": str(info["ver"]),
@@ -555,6 +561,131 @@ class Firmware:
                 changed = True
         if changed:
             self.save()
+
+    # --- The dropdown --------------------------------------------------------------------------
+
+    def came(self, device_id: str, mac: str, address: str) -> None:
+        """A controller asked for its configuration, which tells where it is on the network."""
+        task = self.locating.get(device_id)
+        if address and (not task or task.done()):
+            self.locating[device_id] = asyncio.create_task(self.locate(device_id, mac, address))
+
+    async def locate(self, device_id: str, mac: str, address: str) -> None:
+        try:
+            for wait in LOCATE_WAITS:
+                await asyncio.sleep(wait)
+                if await self.is_known(mac):
+                    return
+                if (device := self.data["devices"].get(device_id)) is None:
+                    return
+                near = [entry["host"] for entry in self.app["nearby"] if entry["mac"] == mac]
+                name = [f"{device['hostname']}.local"] if device.get("hostname") else []
+                for host in dict.fromkeys(filter(None, [address, device.get("ip"), *near, *name])):
+                    if await self.is_device(host, device_id, mac):
+                        if not device["mac"] and self.key(mac) == mac:
+                            device["mac"] = mac
+                        log.info("%s is at %s", device["name"], host)
+                        # New, or with an old address there. Not when someone removed it there or here.
+                        there = any(entry["mac"] == mac for entry in self.app["discovered"])
+                        removed = mac in self.data["hidden"] or any(
+                            entry["mac"] == mac and not entry["pending"] for entry in self.data["added"])
+                        self.remember(device["name"], host, mac, pending=there or not removed)
+                        await self.integrate()
+                        return
+            log.warning("%s asked for its configuration, but does not answer at %s",
+                        self.data["devices"][device_id]["name"], address)
+        except Exception as err:  # noqa: BLE001 - it is tried again when the controller starts again
+            log.warning("Could not find out where a controller is: %s", sync.brief(err))
+
+    async def is_known(self, mac: str) -> bool:
+        """Whether a controller answers at the address in the list."""
+        await self.refresh_devices(self.app)
+        for device in list(self.app["devices"].values()):
+            if device.mac in ("", mac):
+                try:
+                    device.mac = home.clean_mac((await self.info(device.host))["mac"])
+                    if device.mac == mac:
+                        return True
+                except NETWORK_ERRORS:
+                    pass
+        return False
+
+    async def is_device(self, host: str, device_id: str, mac: str) -> bool:
+        try:
+            info = await self.info(host)
+            if home.clean_mac(info["mac"]) != mac or str(info.get("repo", "")).lower() != OWN_BUILD:
+                return False
+            async with self.sync.lock:
+                answer = await self.ask_trust(host)
+            self.key_for(answer or {"keys": []})
+            return answer.get("device") == device_id
+        except (*NETWORK_ERRORS, Failed):
+            return False
+
+    def remember(self, name: str, host: str, mac: str, pending: bool) -> None:
+        """Add a controller to the list. pending: Home Assistant should get it too."""
+        others = [entry for entry in self.data["added"] if entry["mac"] != mac]
+        self.data["added"] = [*others, {"name": name, "host": host, "mac": mac, "pending": pending}]
+        self.save()
+
+    async def integrate(self) -> str:
+        """Add new controllers to Home Assistant's WLED integration. Returns the last problem."""
+        problem = ""
+        for entry in [e for e in self.data["added"] if e["pending"]]:
+            try:
+                reason = await home.add(self.app["ws"], entry["host"])
+            except NETWORK_ERRORS as err:  # Home Assistant may be starting; the regular check tries again
+                log.warning("Could not add %s to Home Assistant: %s", entry["name"], sync.brief(err))
+                problem = "Home Assistant did not answer. Better WLED tries again within 15 minutes."
+                continue
+            entry["pending"] = reason == home.REASONS["cannot_connect"]  # it may be busy; otherwise only once
+            self.save()
+            log.info("%s: %s", entry["name"], reason or "is in Home Assistant's WLED integration")
+            problem = reason or problem
+        return problem
+
+    async def add_controller(self, address: object) -> str:
+        """Someone entered an address. Returns what to say about it."""
+        host = re.sub(r"^https?://", "", str(address or "").strip()).strip("/")
+        if not HOST.fullmatch(host):
+            raise Invalid("Enter an IP address or a host name, such as 192.168.1.50.")
+        try:
+            info = await self.info(host)
+            mac, name = home.clean_mac(info["mac"]), str(info.get("name") or host)
+            if not mac or not info["ver"] or "leds" not in info:
+                raise ValueError("not WLED")
+        except (*NETWORK_ERRORS, TypeError):
+            raise Invalid(f"No WLED controller answers at {host}.") from None
+        self.data["hidden"] = [key for key in self.data["hidden"] if key not in (host, mac)]
+        await self.refresh_devices(self.app)
+        existing = next((d for d in self.app["devices"].values() if d.mac == mac or d.host == host), None)
+        if existing and existing.home and existing.host == host:
+            return f"{existing.name} is in the dropdown."
+        self.remember(name, host, mac, pending=True)
+        problem = await self.integrate()
+        return f"{name} is in the dropdown. {problem}" if problem else f"{name} is in the dropdown and in Home Assistant."
+
+    def show(self, device, visible: bool) -> None:
+        """Put a controller in the dropdown, or take it out."""
+        data, keys = self.data, {device.host, device.mac}
+        data["hidden"] = [key for key in data["hidden"] if key not in keys]
+        if visible:
+            return
+        only_added = not device.home and any(entry["mac"] == device.mac for entry in data["added"])
+        if only_added and self.key(device.mac) == device.mac:
+            data["added"] = [entry for entry in data["added"] if entry["mac"] != device.mac]
+        else:  # it would come back by itself
+            data["hidden"].append(device.mac or device.host)
+
+    def dropdown(self, controllers: list[dict]) -> dict:
+        online = {controller["id"] for controller in controllers}
+        devices = sorted(self.app["devices"].values(), key=lambda device: device.name.lower())
+        macs, hosts = {device.mac for device in devices}, {device.host for device in devices}
+        return {
+            "listed": [{"id": d.id, "name": d.name, "host": d.host, "home": d.home, "hidden": d.hidden,
+                        "online": d.id in online} for d in devices],
+            "nearby": [e for e in self.app["nearby"] if e["mac"] not in macs and e["host"] not in hosts],
+        }
 
     def wifi(self, device: dict) -> dict:
         return device["wifi"] if device["wifi"]["ssid"] else self.data["wifi"]
@@ -830,7 +961,8 @@ class Firmware:
             "defaults": self.data["defaults"],
             "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
             "devices": sorted(devices, key=lambda device: device["name"].lower()),
-            "controllers": [c for c in controllers if c["mac"] not in linked],
+            "controllers": [c for c in controllers if c["mac"] not in linked and not self.app["devices"][c["id"]].hidden],
+            "dropdown": self.dropdown(controllers),
             "jobs": self.public_jobs(),
             "backups": self.list_backups(),
             "keys": self.public_keys(),
@@ -1733,6 +1865,17 @@ async def change(request: web.Request) -> web.Response:
             firmware.backup_path(device_id).unlink()
         elif action == "cancel" and device_id:
             await firmware.cancel(device_id)
+        elif action == "add" and device_id is None:
+            message = await firmware.add_controller(body.get("host"))
+            await firmware.refresh_devices(firmware.app)
+            return web.json_response({"message": message})
+        elif action in ("show", "hide", "integrate") and device_id:
+            await firmware.refresh_devices(firmware.app)
+            if not (device := firmware.app["devices"].get(device_id)):
+                raise Invalid("This controller is no longer in the list.")
+            if action == "integrate":
+                return web.json_response({"message": await firmware.add_controller(device.host)})
+            firmware.show(device, action == "show")
         elif action == "espnow" and device_id:
             controller = next((c for c in await firmware.controllers() if c["id"] == device_id and c["ours"]), None)
             if not controller:
@@ -1891,6 +2034,7 @@ def setup(app: web.Application, refresh_devices) -> None:
         await anext(serving)
         tasks = [asyncio.create_task(firmware.work()), asyncio.create_task(firmware.check_regularly())]
         yield
+        tasks += firmware.locating.values()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

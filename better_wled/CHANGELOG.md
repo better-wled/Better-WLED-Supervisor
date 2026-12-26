@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.11.0
+
+- New devices appear in the dropdown by themselves: when one connects, the app finds its IP address, and also
+  adds it to Home Assistant's WLED integration
+- When a controller with Better WLED gets another IP address, both are corrected at its next start
+- **Add or Remove** in the dropdown: add a WLED by its IP address or one that Home Assistant found, take
+  controllers out of the dropdown, and put them back
+- The Better WLED settings are at the top of the Config menu
+
 ## 1.10.1
 
 - Installing Better WLED on a regular WLED now removes its old settings PIN. A PIN that you set in the app stays

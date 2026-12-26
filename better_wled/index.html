@@ -13,7 +13,7 @@
 </head>
 <body>
 <p id="message" role="status">Looking for controllers…</p>
-<a class="btn" id="new" href="firmware/#new" hidden>+ New Device</a>
+<div id="new" hidden><a class="btn" href="firmware/#new">+ New Device</a> <a class="btn" href="firmware/#dropdown">Add a WLED</a></div>
 <script>
 /* Opens the controller used last. Its page is WLED's interface with the list of controllers in it. */
 (async () => {
@@ -25,7 +25,7 @@
     devices = await response.json();
   } catch { message.textContent = "Could not load the list of controllers. Reload to try again."; return; }
   if (!devices.length) {
-    message.textContent = "No controllers found. Add them to Home Assistant's WLED integration, list them in this app's configuration, or set up a new device.";
+    message.textContent = "No controllers found. Set up a new device, or add a WLED that is on your network.";
     document.getElementById("new").hidden = false;
     return;
   }

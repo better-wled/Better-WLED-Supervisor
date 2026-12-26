@@ -40,12 +40,13 @@
       const buttons = [...document.querySelectorAll("body > button")];
       const find = (path) => buttons.find((b) => new RegExp(`/settings/${path}\\b`).test(b.getAttribute("onclick")));
       hide(find("sec"));
-      const time = find("time"), last = buttons.at(-1);
+      const time = find("time"), back = buttons[0];
       if (time) time.textContent = "Clock & Macros";
       const go = (text, href) => make("button", { type: "submit", textContent: text, onclick: () => { location.href = href; } });
-      last.after(make("h3", { textContent: "Better WLED", className: "better-heading" }), make("i", { textContent: "The same for all your controllers" }),
+      back.after(make("h3", { textContent: "Better WLED", className: "better-heading" }), make("i", { textContent: "The same for all your controllers" }),
         ...[find("ui")].filter(Boolean),
-        go("Time", `${root}/d/${id}/settings/time?all`), go("Devices & Firmware", `${root}/firmware/`));
+        go("Time", `${root}/d/${id}/settings/time?all`), go("Devices & Firmware", `${root}/firmware/`),
+        make("h3", { textContent: "This controller", className: "better-heading" }));
     },
 
     wifi() {

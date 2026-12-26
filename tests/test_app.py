@@ -13,6 +13,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
 import firmware  # noqa: E402
+import home  # noqa: E402
 import sync  # noqa: E402
 from fake_wled import FakeWLED  # noqa: E402
 
@@ -35,7 +36,7 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         better_wled.OPTIONS = options
         firmware.DATA = options.parent
         sync.PORT = 0
-        better_wled.SUPERVISOR_TOKEN = None
+        home.SUPERVISOR_TOKEN = None
         self.client = TestClient(TestServer(better_wled.create_app()), headers={"X-Ingress-Path": INGRESS})
         await self.client.start_server()
         self.desk, self.old_id, self.off = (f"/d/{host.replace('.', '-').replace(':', '-')}" for host in hosts[:3])
@@ -177,19 +178,27 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await socket.send_json({"type": "auth_required"})
             ok = (await socket.receive_json())["access_token"] == "token"
             await socket.send_json({"type": "auth_ok" if ok else "auth_invalid"})
-            if (await socket.receive_json())["type"] == "config/device_registry/list":
+            if ok and (await socket.receive_json())["type"] == "config/device_registry/list":
                 await socket.send_json({"id": 1, "success": True, "result": [
                     {"identifiers": [["wled", "aa"]], "configuration_url": "http://10.0.0.9", "name": "x", "name_by_user": "Porch"},
                     {"identifiers": [["hue", "bb"]], "configuration_url": "http://10.0.0.8", "name": "Hue"},
                     {"identifiers": [], "configuration_url": None, "name": "None"},
+                ]})
+            if ok and (await socket.receive_json())["type"] == "config_entries/flow/progress":
+                await socket.send_json({"id": 2, "success": True, "result": [
+                    {"handler": "wled", "context": {"unique_id": "001122334455", "configuration_url": "http://10.0.0.7",
+                                                    "title_placeholders": {"name": "Shed"}}},
+                    {"handler": "hue", "context": {"unique_id": "001122334456", "configuration_url": "http://10.0.0.6"}},
+                    {"handler": "wled", "context": {"source": "zeroconf"}},
                 ]})
             return socket
 
         app = web.Application()
         app.router.add_get("/", home_assistant)
         async with TestServer(app) as server:
-            better_wled.SUPERVISOR_TOKEN, better_wled.HA_WEBSOCKET = "token", str(server.make_url("/"))
+            home.SUPERVISOR_TOKEN, home.HA_WEBSOCKET = "token", str(server.make_url("/"))
             names = [device["name"] for device in json.loads(await self.text("/devices"))]
+            self.assertEqual(self.client.app["nearby"], [{"name": "Shed", "host": "10.0.0.7", "mac": "001122334455"}])
         self.assertEqual(names, ["Desk", "Off", "Old", "Porch"])
         # Home Assistant restarting must not empty the list.
         names = [device["name"] for device in json.loads(await self.text("/devices"))]

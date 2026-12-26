@@ -39,7 +39,7 @@
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
     if (document.activeElement === select && select.options.length) return; // do not change an open list
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
-    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), new Option("+ New Device", "+"));
+    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), new Option("+ New Device", "+"), new Option("Add or Remove", "-"));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
     select.value = devices.some((device) => device.id === id) ? id : "";
     label.textContent = select.selectedOptions[0].text;
@@ -48,6 +48,7 @@
   select.onchange = () => {
     if (select.value === "!") { select.value = id; ask(true); return; }
     if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
+    if (select.value === "-") { location.href = `${root}/firmware/#dropdown`; return; }
     if (!select.value) return;
     localStorage.setItem(SELECTED, select.value);
     label.textContent = select.selectedOptions[0].text;
