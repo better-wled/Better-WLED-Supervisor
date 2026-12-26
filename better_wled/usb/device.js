@@ -20,10 +20,10 @@ const ESPRESSIF = 0x303a;
 
 /* The complete packets in what was received, between anything else the device prints; and what is left. */
 export function answers(received) {
-  const found = [];
+  const found = [], other = [];
   let at = 0;
   while (at + 10 <= received.length) {
-    if (!HEAD.every((byte, i) => received[at + i] === byte)) { at++; continue; }
+    if (!HEAD.every((byte, i) => received[at + i] === byte)) { other.push(received[at++]); continue; }
     const end = at + 9 + received[at + 8];
     if (end >= received.length) break;
     if ((received.slice(at, end).reduce((a, b) => a + b, 0) & 255) !== received[end]) { at++; continue; }
@@ -35,9 +35,8 @@ export function answers(received) {
     }
     at = end + 1;
   }
-  return { found, rest: received.slice(at) };
+  return { found, other, rest: received.slice(at) };
 }
-const quiet = { clean() {}, write() {}, writeLine() {} };
 
 /* Why USB cannot be used here, or nothing. */
 export function unavailable() {
@@ -57,10 +56,14 @@ export class Device {
     }
   }
 
-  constructor(port) { this.port = port; this.transport = new Transport(port); }
+  constructor(port) { this.port = port; this.transport = new Transport(port); this.lines = []; }
+
+  /* For the console. What was said before it opened is kept. */
+  say(text) { if (this.onsay) this.onsay(text); else this.lines.push(text); }
+  listen(onsay) { this.onsay = onsay; this.lines.splice(0).forEach(onsay); }
 
   async connect() {
-    this.loader = new ESPLoader({ transport: this.transport, baudrate: 460800, romBaudrate: 115200, terminal: quiet });
+    this.loader = new ESPLoader({ transport: this.transport, baudrate: 460800, romBaudrate: 115200, terminal: { clean() {}, write() {}, writeLine: (text) => { if (text.trim()) this.say(text.trim()); } } });
     try { await this.loader.main(); } catch (error) {
       await this.close();
       throw new Error("The device did not answer. Hold its BOOT button while connecting, close other programs that use it, or try another cable; many only charge.", { cause: error });
@@ -116,13 +119,25 @@ export class Device {
   async ask(port, waiting) {
     await port.setSignals({ dataTerminalReady: false, requestToSend: false }).catch(() => {}); // let it run
     const reader = port.readable.getReader(), writer = port.writable.getWriter();
-    let ip = "", ended = false, received = [];
+    let ip = "", ended = false, received = [], line = [], state;
+    const print = (bytes) => {
+      for (const byte of bytes) {
+        if (byte !== 10 && line.length < 300) { line.push(byte); continue; }
+        const text = line.filter((b) => b >= 32 && b < 127);
+        if (text.length > 1 && text.length >= line.length * 0.8) this.say(`Device: ${String.fromCharCode(...text)}`); // not noise
+        line = [];
+      }
+    };
     const listening = (async () => {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) return;
-        const { found, rest } = answers([...received, ...value]);
+        const { found, other, rest } = answers([...received, ...value]);
         received = rest.slice(-300);
+        print(other);
+        const now = found.findLast((answer) => answer.state)?.state;
+        if (now && now !== state) this.say({ 2: "Device: no WiFi is set", 3: "Device: connecting to the WiFi", 4: "Device: connected to the WiFi" }[now] || `Device: state ${now}`);
+        state = now || state;
         ip = found.find((answer) => answer.ip)?.ip || ip;
         if (ip) return;
       }

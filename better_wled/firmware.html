@@ -20,12 +20,12 @@
 		button:disabled { color: #888; cursor: default; }
 		:focus-visible { outline: 2px solid #28f; }
 		summary { cursor: pointer; }
-		pre { max-height: 320px; overflow: auto; margin: 0; padding: 8px; background: #111; font-size: 12px; line-height: 150%; text-align: left; white-space: pre-wrap; }
 		dialog { box-sizing: border-box; max-width: 500px; padding: 25px; border: 0; border-radius: 10px; background: #111; color: #fff; box-shadow: 0 4px 6px rgba(0,0,0,.3); }
 		dialog::backdrop { background: rgba(0,0,0,.7); }
 		dialog h2 { margin-top: 0; }
 		#dropdown, #devices { scroll-margin-top: 84px; }
 		progress { width: 100%; accent-color: #28f; }
+		#usb { width: 100%; }
 	</style>
 </head>
 <body>
@@ -197,6 +197,7 @@
 	<p id="usb-step" role="status"></p>
 	<progress id="usb-progress" max="1" hidden></progress>
 	<p id="usb-help"></p>
+	<div id="usb-console"></div>
 	<button type="button" id="usb-connect">Connect</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
 </dialog>
 <div id="toast" role="status"></div>
@@ -205,7 +206,7 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => { const e = Object.assign(document.createElement(tag), props); e.append(...children); return e; };
 const edit = $("edit"), wifi = $("wifi");
-let state, editing, polling;
+let state, editing, polling, Console;
 
 async function send(action, id, body = {}) {
   let response;
@@ -240,6 +241,7 @@ function showToast(text, error = false) {
 
 async function load() {
   try {
+    ({ Console } = await import("./usb/console.js"));
     const response = await fetch("state");
     if (!response.ok) throw new Error();
     state = await response.json();
@@ -304,10 +306,10 @@ function askPin(message, then) {
 function draw() {
   const { version, check_error, devices, jobs } = state;
   $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", el("br"), `Latest Better WLED version: ${state.better}`, ...(state.preparing ? [el("br"), `WLED ${state.preparing} is out. Its Better WLED firmware is being prepared.`] : []), ...(check_error ? [el("br"), el("span", { className: "err", textContent: check_error })] : []));
-  const open = new Set([...document.querySelectorAll("#devices details[open]")].map((d) => d.dataset.id));
   const focused = document.activeElement?.dataset?.key;
-  const rows = [...devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)), ...state.controllers.map(found)];
+  const rows = [...devices.map((device) => row(device, jobs.find((job) => job.device === device.id))), ...state.controllers.map(found)];
   $("devices").replaceChildren(...(rows.length ? rows : [el("div", { className: "sec", textContent: "No devices yet." })]));
+  for (const { view } of consoles.values()) view.settle();
   drawOutdated();
   drawDropdown();
   drawBackups();
@@ -336,7 +338,21 @@ function powers(select, unset, value) {
   select.value = String(value || 0);
 }
 
-function row(device, job, open) {
+/* The console of each device. It stays while the list is drawn again. */
+const consoles = new Map();
+function consoleOf(id) {
+  if (!consoles.has(id)) {
+    const shown = { view: new Console(), listen() {
+      if (shown.listening) return;
+      shown.listening = true;
+      shown.view.follow(`log/${id}`, () => shown.open && state.jobs.some((job) => job.device === id && busy(job))).finally(() => { shown.listening = false; });
+    } };
+    consoles.set(id, shown);
+  }
+  return consoles.get(id);
+}
+
+function row(device, job) {
   const { id, controller, image } = device;
   const board = state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
@@ -367,11 +383,9 @@ function row(device, job, open) {
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
     parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
-    const log = el("pre", { tabIndex: 0 });
-    const details = el("details", { open: open.has(id) }, el("summary", { textContent: "Log" }), log);
-    details.dataset.id = id;
-    const fill = async () => { const response = await fetch(`log/${id}`); if (response.ok) { log.textContent = await response.text() || "Nothing yet."; log.scrollTop = log.scrollHeight; } };
-    details.ontoggle = () => { if (details.open) fill(); };
+    const shown = consoleOf(id);
+    const details = el("details", { open: shown.open ?? working }, el("summary", { textContent: "Console" }), shown.view.element);
+    details.ontoggle = () => { shown.open = details.open; if (details.open) { shown.view.settle(); shown.listen(); } };
     parts.push(details);
   }
   parts.push(...buttons);
@@ -757,7 +771,8 @@ function loadUsb() {
 
 let installing; // the device the dialog is about, and what is connected
 function openUsb(device, connected) {
-  installing = { id: device.id, name: device.name, board: device.board, usb: connected };
+  installing = { id: device.id, name: device.name, board: device.board, usb: connected, console: new Console() };
+  $("usb-console").replaceChildren(installing.console.element);
   $("usb-title").textContent = `Install ${device.name}`;
   $("usb-file").hidden = true;
   $("usb-progress").hidden = true;
@@ -787,6 +802,13 @@ function openUsb(device, connected) {
 async function prepare(job) {
   const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
   await send("build", job.id, { mac: job.usb?.mac });
+  let preparing = true;
+  const following = job.console.follow(`log/${job.id}`, () => preparing);
+  try { await prepared(job, step); } finally { preparing = false; }
+  await following; // the rest of its lines
+  await load();
+}
+async function prepared(job, step) {
   for (;;) {
     let work;
     try { work = (await (await fetch("jobs")).json()).find((j) => j.device === job.id); } catch { /* ask again */ }
@@ -795,7 +817,11 @@ async function prepare(job) {
     if (work) step(`${work.step}…${work.files ? ` ${work.files} files, ${Math.floor(work.seconds / 60)} minutes` : ""}`);
     await new Promise((done) => setTimeout(done, 1000));
   }
-  await load();
+}
+
+/* In the dialog, and in its console. */
+function steps(job) {
+  return (text) => { if (job === installing) $("usb-step").textContent = text; job.console.step(text); };
 }
 
 $("usb-connect").onclick = async () => {
@@ -804,7 +830,8 @@ $("usb-connect").onclick = async () => {
   try {
     const usb = await (await loadUsb()).Device.choose();
     if (!usb) return;
-    $("usb-step").textContent = "Connecting…";
+    steps(job)("Connecting…");
+    usb.listen((text) => job.console.step(text));
     await usb.connect();
     if (job !== installing) return usb.close();
     job.usb = usb;
@@ -815,19 +842,19 @@ $("usb-connect").onclick = async () => {
     }
     $("usb-connect").hidden = true;
     await install(job);
-  } catch (error) { $("usb-step").textContent = error.message; }
+  } catch (error) { steps(job)(error.message); }
   finally { $("usb-connect").disabled = false; }
 };
 
 /* Wait until the new device is on the network, and add it. It says so over the cable; or this app hears from it. */
 async function online(job, before) {
-  const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
+  const step = steps(job);
   const started = Date.now(), seconds = () => (Date.now() - started) / 1000;
   let over = false;
   const waiting = () => !over && job === installing && seconds() < 240;
   step("Installed. Waiting for it to connect to your WiFi. Keep it plugged in.");
   const cable = job.usb.address(waiting).catch(() => "");
-  let ip = "", asked = false;
+  let ip = "", asked = false, late = false;
   cable.then((found) => { ip = found; });
   try {
     while (waiting() && !ip) {
@@ -838,7 +865,7 @@ async function online(job, before) {
         asked ||= now?.configuration.asked !== before;
         if (asked && now?.controller) { step(`Done. ${job.name} is online at ${now.controller.host} and in the dropdown.`); await load(); return; }
       } catch { /* ask again */ }
-      if (seconds() > 60 && !asked) step("Still waiting for it to connect to your WiFi. Check that the WiFi name and password are right and that it is in range.");
+      if (seconds() > 60 && !asked && !late) late = true, step("Still waiting for it to connect to your WiFi. Check that the WiFi name and password are right and that it is in range.");
     }
     if (job !== installing) return;
     if (ip) {
@@ -853,8 +880,8 @@ async function online(job, before) {
 }
 
 async function install(job) {
-  const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
-  const { usb } = job, bar = $("usb-progress");
+  const step = steps(job), { usb } = job, bar = $("usb-progress");
+  usb.listen((text) => job.console.step(text));
   try {
     step("Preparing the firmware…");
     await prepare(job);
@@ -868,7 +895,7 @@ async function install(job) {
     bar.removeAttribute("value");
     bar.hidden = false;
     step("Erasing…");
-    await usb.install(firmware, (part) => { bar.value = part; step(`Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`); });
+    await usb.install(firmware, (part) => { bar.value = part; $("usb-step").textContent = `Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`; });
     bar.hidden = true;
     job.writing = false;
     $("usb-close").disabled = false;

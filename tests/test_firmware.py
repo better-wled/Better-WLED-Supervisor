@@ -407,7 +407,17 @@ class FirmwareTest(Base):
             await self.post(f"update/{one}", {"pin": "1234"})
             self.assertEqual((await self.finished(one))["state"], "done")
         self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
-        self.assertIn("Done: Done. Running", await (await self.client.get(f"/firmware/log/{one}")).text())
+        log = await (await self.client.get(f"/firmware/log/{one}")).text()
+        for line in ("0:00 Looking for the controller", "Found ", "Copied cfg.json", "Sent 100%",
+                     "accepted it", "It is back after", "Done. Running"):
+            self.assertIn(line, log)
+        # A browser's console only gets what it does not have yet.
+        news = await (await self.client.get(f"/firmware/log/{one}?job=&after=0")).json()
+        self.assertEqual("\n".join(news["lines"]), log)
+        rest = await (await self.client.get(f"/firmware/log/{one}?job={news['job']}&after={news['count'] - 2}")).json()
+        self.assertEqual(rest["lines"], news["lines"][-2:])
+        rest = await (await self.client.get(f"/firmware/log/{one}?job={news['job']}&after={news['count']}")).json()
+        self.assertEqual(rest["lines"], [])
         # The old PIN is gone, and nothing else on that page changed.
         self.assertEqual((self.wled.pin, self.wled.security, app.data["pins"]), ("", {"SU"}, {}))
         self.assertIn("old PIN is removed", (await self.finished(one))["step"])

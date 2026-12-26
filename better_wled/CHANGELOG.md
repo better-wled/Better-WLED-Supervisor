@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.14.0
+
+- A console shows what is happening while firmware is installed: in the window in WLED's interface, on the
+  Firmware page, and over USB, where it also shows what the device itself says
+- The dropdown is now a real button of WLED's toolbar, with the same height as the others, and its list looks
+  like WLED's own lists in every browser
+- The toolbar's order is Power, Peek, Timer, Sync, PC Mode, Info, Config, and the dropdown
+
 ## 1.13.0
 
 - After installing over USB, the app waits until the device is online: the device says its IP address over the

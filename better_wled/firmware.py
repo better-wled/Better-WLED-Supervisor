@@ -391,6 +391,25 @@ class Job:
     seconds: int = 0
     files: int = 0  # compiled so far
     lowest: int = 0  # least free memory seen while building, in MB
+    id: str = dataclasses.field(default_factory=lambda: secrets.token_hex(4))
+    said: int = 0  # lines so far, also those that the log no longer has
+
+    def __setattr__(self, name: str, value) -> None:
+        if name == "step" and "said" in self.__dict__ and self.state == "running" and value != self.step:
+            self.say(value)
+        super().__setattr__(name, value)
+
+    def say(self, text: str, timed: bool = True) -> None:
+        """Add a line to the console."""
+        seconds = int(time.monotonic() - self.started) if self.started else self.seconds
+        self.log.append(f"{seconds // 60}:{seconds % 60:02} {text}" if timed else text)
+        self.said += 1
+
+    def news(self, job: str, after: int) -> dict:
+        """What the console of a browser does not have yet."""
+        missing = self.said - after if job == self.id else self.said
+        lines = list(self.log)
+        return {"job": self.id, "count": self.said, "lines": lines[max(0, len(lines) - missing):] if missing > 0 else []}
 
     def public(self) -> dict:
         seconds = int(time.monotonic() - self.started) if self.state == "running" else self.seconds
@@ -398,6 +417,21 @@ class Job:
             "device": self.device, "name": self.name, "action": self.action,
             "state": self.state, "step": self.step, "seconds": seconds, "files": self.files,
         }
+
+
+class Upload(io.BytesIO):
+    """A file that tells how much of it was read."""
+
+    def __init__(self, data: bytes, tell) -> None:
+        super().__init__(data)
+        self.size, self.told, self.on_part = len(data), 0, tell
+
+    def read(self, size=-1) -> bytes:
+        chunk = super().read(size)
+        if (part := self.tell() * 10 // self.size) > self.told:
+            self.told = part
+            self.on_part(part * 10)
+        return chunk
 
 
 class Firmware:
@@ -1127,6 +1161,7 @@ class Firmware:
             job = Job(last["device"], last["name"], last["action"], state="failed", seconds=last["seconds"],
                       files=last["files"], lowest=last["lowest"])
             job.log.extend(last["log"])
+            job.said = len(job.log)
         except (OSError, ValueError, KeyError, TypeError):
             return []
         job.step = (f"Home Assistant or this app restarted during: {last['step']}"
@@ -1199,7 +1234,8 @@ class Firmware:
                             other.step = f"Not started, because {job.name} did not come back. This one is unchanged."
             else:
                 job.state = "done"
-            job.log.append(f"{job.state.capitalize()}: {job.step}")
+            if job.state != "done":
+                job.say(f"{job.state.capitalize()}: {job.step}")
             await asyncio.to_thread(self.note, job)
 
     async def run(self, job: Job) -> None:
@@ -1277,7 +1313,7 @@ class Firmware:
                 while line := await process.stdout.readline():
                     text_line = re.sub(r"\x1b\[[\d;]*m", "", line.decode(errors="replace")).rstrip()
                     job.files += text_line.startswith("Compiling ")
-                    job.log.append(text_line)
+                    job.say(text_line, timed=False)
                 code = await process.wait()
         except TimeoutError:
             raise Failed("The build took more than eight hours and was stopped.") from None
@@ -1306,7 +1342,7 @@ class Firmware:
                 await asyncio.sleep(1)
                 continue
             stopped.append(problem)
-            job.log.append(str(problem))
+            job.say(str(problem))
             # PlatformIO notes what is finished when it is interrupted, so that can be used again.
             for how, wait in ((signal.SIGINT, 10), (signal.SIGKILL, 0)):
                 with contextlib.suppress(ProcessLookupError):
@@ -1318,7 +1354,7 @@ class Firmware:
         free = memory()
         # Half of the processor stays free, or Home Assistant would stop responding and be restarted.
         compilers = max(1, min((os.cpu_count() or 1) // 2, (free - START_MEMORY) // COMPILER_MEMORY + 1))
-        job.log.append(f"{free // 2**20} MB of memory free, {compilers} compiler(s) at a time")
+        job.say(f"{free // 2**20} MB of memory free, {compilers} compiler(s) at a time")
         try:
             await self.command(job, "pio", "run", "-e", environment, cwd=source, board=board, compilers=compilers)
         except LowMemory:
@@ -1347,10 +1383,10 @@ class Firmware:
         base = self.cache / "bases" / self.base_name(device, tag)
         if not (base / "base.json").exists():
             if customized(device):
-                job.log.append("This device has its own build options, so its firmware is built here.")
+                job.say("This device has its own build options, so its firmware is built here.")
                 await self.build(job, device, tag, base)
             elif not await self.download(job, device["board"], tag, base):
-                job.log.append(f"There is no ready-made firmware for WLED {tag} on this board, so it is built here.")
+                job.say(f"There is no ready-made firmware for WLED {tag} on this board, so it is built here.")
                 await self.build(job, device, tag, base)
         job.step = "Adding the device's settings"
         os.utime(base)
@@ -1384,6 +1420,7 @@ class Firmware:
             self.keep_base(base, files["firmware.bin"], files["factory.bin"], about)
 
         await asyncio.to_thread(unpack)
+        job.say(f"Downloaded ready-made firmware for {board}, {len(content) // 1024} KB")
         return True
 
     def keep_base(self, base: pathlib.Path, firmware: bytes, factory: bytes, about: dict) -> None:
@@ -1516,6 +1553,7 @@ class Firmware:
         controller = next((c for c in await self.controllers() if mac and c["mac"] == mac), None)
         if controller is None:
             raise Failed("The controller is not responding.")
+        job.say(f"Found {controller['name']} at {controller['host']}")
         return controller
 
     async def install(self, job: Job, device: dict) -> None:
@@ -1530,6 +1568,7 @@ class Firmware:
         answer = await self.ask_trust(controller["host"])
         if not answer or trust.key_id(self.trusted()[0]) not in answer["keys"]:
             raise Failed("The controller was updated, but does not report this Home Assistant's key.")
+        job.say("It has this Home Assistant's key, so it accepts its next updates and configurations")
         done = f"Done. Running WLED {after['ver']} with Better WLED {after['better']}"
         if not controller["ours"]:
             done += await self.drop_pin(job, controller)
@@ -1572,24 +1611,26 @@ class Firmware:
     async def send(self, job: Job, host: str, firmware: bytes, chip: str, version: str) -> dict:
         """Install firmware and return what the controller says about itself afterwards."""
         before = await self.check_accepts(host, chip)
+        job.say(f"It runs WLED {before['ver']} on {chip_name(before)} and accepts updates")
         job.step = "Sending the firmware. Keep the controller powered"
         # Until the firmware has arrived, nothing else may ask for a new challenge.
         async with self.sync.lock:
-            await self.deliver(host, firmware, before)
+            await self.deliver(job, host, firmware, before)
         after = await self.restarted(job, host, before)
         if after["ver"] != version:
             raise Failed(f"The controller restarted, but runs WLED {after['ver']}.")
         return after
 
-    async def deliver(self, host: str, firmware: bytes, before: dict) -> None:
+    async def deliver(self, job: Job, host: str, firmware: bytes, before: dict) -> None:
         query = {}
         if answer := await self.ask_trust(host):
             query["signature"] = await asyncio.to_thread(
                 trust.sign, self.key_for(answer), str(before["mac"]).lower(), answer["challenge"], firmware
             )
+            job.say("Signed the firmware with this Home Assistant's key")
         form = aiohttp.FormData()
         form.add_field(
-            "update", io.BytesIO(firmware), filename="firmware.bin",
+            "update", Upload(firmware, lambda part: job.say(f"Sent {part}% of {len(firmware) // 1024} KB")), filename="firmware.bin",
             content_type="application/octet-stream",
         )
         try:
@@ -1606,20 +1647,25 @@ class Firmware:
                     )
                 if response.status != 200:
                     raise Failed(f"The controller refused the firmware: {answer}")
+                job.say("The controller has the firmware and accepted it")
         except (aiohttp.ClientError, TimeoutError) as err:
             raise Failed(f"The connection broke while sending: {err or 'no answer'}. "
                          "The controller keeps its old firmware; try again.") from None
 
     async def restarted(self, job: Job, host: str, before: dict) -> dict:
         job.step = "Waiting for the controller to restart"
-        started = time.monotonic()
+        started, away = time.monotonic(), False
         while time.monotonic() - started < 90:
             await asyncio.sleep(3)
             try:
                 after = await self.info(host)
             except NETWORK_ERRORS:
+                if not away:
+                    job.say("It does not answer, because it is restarting")
+                away = True
                 continue
             if self.is_restarted(after, before, started):
+                job.say(f"It is back after {time.monotonic() - started:.0f} seconds, with WLED {after['ver']}")
                 return after
         raise Lost("The controller did not come back within 90 seconds. "
                      "Check that it has power, or unplug it for a moment.")
@@ -1650,6 +1696,7 @@ class Firmware:
             async with session.get(f"http://{host}/{name}", params={"download": ""}) as response:
                 if response.status == 200:
                     files[name] = await response.read()
+                    job.say(f"Copied {name}, {len(files[name])} bytes")
         if "cfg.json" not in files:
             raise Failed("The controller did not hand over its settings, so nothing was changed.")
         try:
@@ -1946,6 +1993,9 @@ async def get_backup(request: web.Request) -> web.StreamResponse:
 async def get_log(request: web.Request) -> web.Response:
     for job in request.app["firmware"].jobs:
         if job.device == request.match_info["id"]:
+            if "after" in request.query:
+                after = request.query["after"]
+                return web.json_response(job.news(request.query.get("job", ""), int(after) if after.isdecimal() else 0))
             return web.Response(text="\n".join(job.log))
     raise web.HTTPNotFound
 

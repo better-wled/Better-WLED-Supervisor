@@ -162,6 +162,12 @@ Controllers that already run WLED keep their own setting, which normally allows 
 Change it once: from a device on the controller's network, open the controller at its own address and
 turn off **Only allow update from same network/WiFi** under **Config > Security & Updates**.
 
+### The console
+
+While firmware is installed, a console shows each step: what is copied, how much is sent, and when the controller
+is back. Over USB, it also shows what the device itself says. Afterwards, find it on the Firmware page
+under **Console**, until the app restarts. It has no passwords, but it does have names and IP addresses.
+
 ### Locked controllers
 
 If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.

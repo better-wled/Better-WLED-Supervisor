@@ -7,30 +7,31 @@
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
   document.head.append(make("style", { textContent: `
-    .better-pick { position: relative; float: left; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 44px; max-width: 240px; padding: var(--tbp, 14px 14px 10px 14px); font-size: 17px; color: var(--c-c, #ccc); cursor: pointer; }
-    .better-pick:hover { background: var(--c-tbh, #333); color: var(--c-e, #eee); }
-    .better-pick:focus-within { outline: 2px solid var(--c-l, #48a); outline-offset: -2px; }
-    .better-icon { height: 24px; margin: -2px 0 3px; }
-    .better-pick p { max-width: 100%; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-    .better-pick p::after { content: " ▾"; }
-    .better-pick select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; font-size: 16px; color: #eee; background: #222; }
-    .better-pick .better-new { background-color: #1b4f7f; color: #fff; }
-    @supports (appearance: base-select) { /* elsewhere, some systems draw the list themselves, without the colour */
-      .better-pick select, .better-pick select::picker(select) { appearance: base-select; }
-      .better-pick select::picker(select) { min-width: 200px; max-height: 70vh; margin-top: 4px; padding: 6px; border: 1px solid #444; border-radius: 12px; background: #222; color: #eee; box-shadow: 0 4px 12px rgba(0,0,0,.5); }
-      .better-pick option { padding: 10px 12px; border-radius: 8px; font: 16px Verdana, sans-serif; }
-      .better-pick option::checkmark { display: none; }
-      .better-pick option:hover, .better-pick option:focus { background-color: #444; outline: none; }
-      .better-pick option:checked { background-color: #383838; }
-      .better-pick .better-new { margin-top: 6px; }
-      .better-pick .better-new:hover, .better-pick .better-new:focus { background-color: #2a6eac; }
-    }
+    /* A button of WLED's toolbar; its own styles do the rest. */
+    .better-pick .tab-label { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .better-pick .icons { height: 24px; vertical-align: top; }
+    .better-pick { position: relative; max-width: 240px; cursor: pointer; }
+    .better-pick .tab-label::after { content: ""; display: inline-block; margin-left: 8px; vertical-align: 2px; border: 5px solid transparent; border-top-color: currentColor; border-bottom: 0; }
+    #better-place .better-pick { float: left; min-width: 44px; max-width: 240px; margin: 0; border-radius: 0; padding: 14px 14px 10px; border: 0; background: transparent; color: #ccc; font: 17px Verdana, sans-serif; }
+    #better-place .better-pick:hover { background: #333; color: #eee; }
+    #better-place .icons { display: inline-block; height: 24px; margin: -2px 0 4px; }
+    #better-place .tab-label { margin: 0 0 -5px; padding-bottom: 4px; }
+    /* Its list looks like WLED's lists of effects and presets. */
+    .better-menu { position: fixed; z-index: 10000; box-sizing: border-box; min-width: 240px; max-width: calc(100vw - 16px); overflow: auto; padding: 12px 12px 0; border-radius: 10px; background: linear-gradient(rgba(0,0,0,.15), rgba(0,0,0,.1)), var(--c-3, #333); box-shadow: 4px 4px 10px 4px var(--c-1, #111); }
+    .better-menu button { display: block; box-sizing: border-box; width: 100%; min-height: 42px; margin: 0 0 12px; padding: 9px 20px 7px; overflow: hidden; border: 1px solid var(--c-2, #222); border-radius: 21px; background: var(--c-2, #222); color: var(--c-d, #ddd); font: 19px Verdana, sans-serif; text-align: center; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+    .better-menu button[aria-checked=true] { background: var(--c-4, #444); border-color: var(--c-4, #444); color: var(--c-f, #fff); }
+    .better-menu button:hover { background: var(--c-5, #555); }
+    .better-menu button:focus-visible { outline: 2px solid var(--c-l, #48a); }
+    .better-menu .better-new { background: linear-gradient(rgba(0,0,0,.25), rgba(0,0,0,.25)), var(--c-l, #48a); border-color: transparent; color: #fff; }
+    .better-menu .better-new:hover { background: var(--c-l, #48a); }
     @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
-    @media (max-width: 1023px) { .better-pick { float: none; flex-direction: row; gap: 8px; max-width: none; min-height: 44px; padding: 4px 12px; } .better-icon { margin: 0; } }
+    @media (max-width: 1023px) and (min-width: 640px) { .top .btnwrap .better-pick { width: auto; max-width: 160px; padding-left: 8px; padding-right: 8px; } }
+    @media (max-width: 639px) { .top .btnwrap button { width: 16.6%; } .top .btnwrap .better-pick { display: flex; justify-content: center; gap: 8px; width: 100%; max-width: none; } }
     .better-logo { position: relative; width: max-content; max-width: 100%; margin: 0 auto; }
     .better-banner { position: absolute; right: -24px; top: 1px; width: 60px; transform: rotate(30deg); background: #ffd400; color: #111; font: bold 12px/16px Verdana, sans-serif; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.6); pointer-events: none; }
     .better-overlay { position: fixed; inset: 0; z-index: 10001; /* above WLED's own pop-up */ display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
     .better-dialog { box-sizing: border-box; max-width: 500px; max-height: calc(100% - 40px); margin: 20px; padding: 25px; overflow: auto; border-radius: 10px; background: var(--c-1, #111); color: var(--c-f, #fff); box-shadow: 0 4px 6px rgba(0,0,0,.3); }
+    .better-dialog:has(.better-console) { width: 500px; }
     .better-dialog h2 { margin-top: 0; }
     .better-dialog [hidden] { display: none !important; }
     .better-dialog label { display: block; margin: 12px 0; text-align: left; }
@@ -40,30 +41,69 @@
     .better-buttons .btn { margin: 0; }` }));
 
   /* --- The list of controllers --- */
-  const select = make("select", { ariaLabel: "Controller" });
+  const ICON = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>';
   const label = make("p", { className: "tab-label", textContent: "Controllers" });
-  const icon = make("span", { className: "better-icon", ariaHidden: "true", innerHTML: '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>' });
-  const picker = make("div", { className: "better-pick" }, icon, label, select);
+  const picker = make("button", { type: "button", className: "better-pick", id: "buttonBetter", ariaHasPopup: "menu", ariaExpanded: "false" }, make("i", { className: "icons", ariaHidden: "true", innerHTML: ICON }), label);
+  const menu = make("div", { className: "better-menu", role: "menu", ariaLabel: "Controllers" });
+  let devices = [];
 
   async function list() {
-    let devices;
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
-    if (document.activeElement === select && select.options.length) return; // do not change an open list
-    const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
-    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
-    if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
-    select.value = devices.some((device) => device.id === id) ? id : "";
-    label.textContent = select.selectedOptions[0].text;
+    const current = devices.find((device) => device.id === id);
+    label.textContent = current ? current.name : "Controllers";
+    picker.ariaLabel = `Controller: ${label.textContent}`;
+    if (menu.isConnected) return; // do not change an open list
+    const item = (text, onclick, props = {}) => {
+      const entry = make("button", { type: "button", textContent: text, tabIndex: -1, onclick: () => { close(); onclick(); }, ...props });
+      entry.setAttribute("role", props.ariaChecked ? "menuitemradio" : "menuitem");
+      return entry;
+    };
+    menu.replaceChildren(
+      ...devices.map((device) => item(device.name, () => {
+        if (device.id === id) return;
+        localStorage.setItem(SELECTED, device.id);
+        label.textContent = device.name;
+        location.replace(`${root}/d/${encodeURIComponent(device.id)}/`);
+      }, { ariaChecked: String(device.id === id) })),
+      ...(current && !current.ours && !document.getElementById("better-place") ? [item("Install Better WLED", () => ask(true))] : []),
+      item("+ New Device", () => { location.href = `${root}/firmware/#new`; }, { className: "better-new" }),
+    );
     window.size?.();
   }
-  select.onchange = () => {
-    if (select.value === "!") { select.value = id; ask(true); return; }
-    if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
-    if (!select.value) return;
-    localStorage.setItem(SELECTED, select.value);
-    label.textContent = select.selectedOptions[0].text;
-    location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
+
+  function open() {
+    if (!menu.childElementCount) return;
+    const { left, bottom, width } = picker.getBoundingClientRect();
+    document.body.append(menu);
+    picker.ariaExpanded = "true";
+    menu.style.top = `${bottom + 6}px`;
+    menu.style.maxHeight = `${innerHeight - bottom - 14}px`;
+    menu.style.left = `${Math.max(8, Math.min(width > menu.offsetWidth ? left + (width - menu.offsetWidth) / 2 : left, innerWidth - menu.offsetWidth - 8))}px`;
+    (menu.querySelector("[aria-checked=true]") || menu.firstChild).focus();
+  }
+  function close(refocus = false) {
+    if (!menu.isConnected) return;
+    menu.remove();
+    picker.ariaExpanded = "false";
+    if (refocus) picker.focus();
+  }
+  picker.onclick = () => { if (menu.isConnected) close(); else open(); };
+  menu.onkeydown = (event) => {
+    const items = [...menu.children], at = items.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: -1 }[event.key];
+    if (to !== undefined) { event.preventDefault(); items.at(to % items.length).focus(); }
+    if (event.key === "Escape" || event.key === "Tab") { event.preventDefault(); close(true); }
   };
+  document.addEventListener("pointerdown", (event) => { if (!menu.contains(event.target) && !picker.contains(event.target)) close(); }, true);
+  addEventListener("resize", () => close());
+
+  /* Power, Peek, Timer, Sync, PC Mode, Info, Config, and the controllers. */
+  function arrange(toolbar) {
+    const config = [...toolbar.children].find((button) => /settings/.test(button.getAttribute("onclick")));
+    const order = ["buttonPower", "buttonSr", "buttonNl", "buttonSync", "buttonPcm", "buttonI"].map((name) => document.getElementById(name));
+    toolbar.prepend(...[...order, config].filter(Boolean));
+    toolbar.append(picker);
+  }
 
   /* --- WLED's Info page, for controllers with Better WLED ---
      Only what is shown: Home Assistant and updates compare the version the controller reports. */
@@ -163,7 +203,11 @@
     const step = make("p", { role: "status", textContent: "Starting…" });
     const close = button("Continue in the background", () => { open = false; overlay.remove(); });
     let open = true;
-    const overlay = dialog(info.name, step, make("div", { className: "better-buttons" }, close));
+    const { Console } = await import(`${root}/firmware/usb/console.js`).catch(() => ({}));
+    const view = Console && new Console();
+    const overlay = dialog(info.name, step, ...(view ? [view.element] : []), make("div", { className: "better-buttons" }, close));
+    let going = true;
+    view?.follow(`${root}/firmware/log/${key}`, () => open && going);
     while (open) {
       try {
         const job = (await api("jobs")).find((j) => j.device === key);
@@ -172,6 +216,7 @@
         const time = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
         step.textContent = job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${time}` : job.step;
         if (!running) {
+          going = false;
           close.textContent = "Close";
           if (job.state === "done" && job.action === "update") close.onclick = () => location.reload();
           return;
@@ -201,10 +246,8 @@
     if (!toolbar && !place) return;
     if (place) place.append(picker);
     else {
-      const wide = matchMedia("(min-width: 1024px)");
-      const arrange = () => { if (wide.matches) toolbar.append(picker); else toolbar.parentElement.before(picker); window.size?.(); };
-      wide.addEventListener("change", arrange);
-      arrange();
+      arrange(toolbar);
+      window.size?.();
       brand();
       ask();
     }
