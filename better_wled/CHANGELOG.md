@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.4
+
+- WLED's Info page shows when a controller runs Better WLED: the version ends in "-better", the name of
+  the release starts with "Better", and the logo has a plaster on it. Controllers do not need an update for this
+
 ## 1.6.3
 
 - Fixed: building firmware could take all memory and processor time, so that Home Assistant crashed or

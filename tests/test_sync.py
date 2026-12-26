@@ -310,7 +310,7 @@ class SyncTest(test_firmware.Base):
         self.wled.files["cfg.json"] = self.wled.raw_config
         await self.post("update/one")
         job = await self.finished("one")
-        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
+        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running Better WLED 16.1.0"))
         index = self.sync.store.index("one")
         kept = self.sync.store.file("one", index["files"]["cfg.json"]["sha"])
         self.assertEqual(kept, settings.replace(b"\x01", b"\\u0001") + b"}")

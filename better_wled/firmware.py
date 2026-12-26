@@ -911,7 +911,7 @@ class Firmware:
         if not answer or trust.key_id(self.trusted()[0]) not in answer["keys"]:
             raise Failed("The controller was updated, but does not report this Home Assistant's key.")
         self.sync.changed(controller["host"])
-        job.step = f"Done. Running WLED {after['ver']}"
+        job.step = f"Done. Running Better WLED {after['ver']}"
 
     async def check_accepts(self, host: str, chip: str | None) -> dict:
         info = await self.info(host)

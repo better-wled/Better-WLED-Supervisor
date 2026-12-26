@@ -16,6 +16,9 @@
     .better-pick select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; font-size: 16px; color: #eee; background: #222; }
     @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) { .better-pick { float: none; flex-direction: row; gap: 8px; max-width: none; min-height: 44px; padding: 4px 12px; } .better-icon { margin: 0; } }
+    .better-logo { position: relative; width: max-content; max-width: 100%; margin: 0 auto 16px; }
+    .better-plaster { position: absolute; right: -22px; bottom: -5px; box-sizing: border-box; width: 76px; height: 22px; display: flex; align-items: center; justify-content: center; border-radius: 11px; transform: rotate(-24deg); background: radial-gradient(circle, #b98a5e 1px, transparent 1.4px) 2px 2px / 6px 6px, #e9bf94; box-shadow: 0 2px 4px rgba(0,0,0,.6); pointer-events: none; }
+    .better-plaster span { padding: 1px 4px 3px; border-radius: 4px; background: #f8e2c8; color: #4a2c12; font: bold 12px/14px Verdana, sans-serif; }
     .better-overlay { position: fixed; inset: 0; z-index: 10001; /* above WLED's own pop-up */ display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
     .better-dialog { box-sizing: border-box; max-width: 500px; max-height: calc(100% - 40px); margin: 20px; padding: 25px; overflow: auto; border-radius: 10px; background: var(--c-1, #111); color: var(--c-f, #fff); box-shadow: 0 4px 6px rgba(0,0,0,.3); }
     .better-dialog h2 { margin-top: 0; }
@@ -50,6 +53,22 @@
     label.textContent = select.selectedOptions[0].text;
     location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
   };
+
+  /* --- WLED's Info page, for controllers with Better WLED ---
+     Only what is shown: Home Assistant and updates compare the version the controller reports. */
+  function brand() {
+    const original = window.populateInfo, logo = document.querySelector("#imgw .wi");
+    if (!original || !logo) return;
+    const plaster = make("div", { className: "better-plaster", role: "img", ariaLabel: "better" }, make("span", { textContent: "better" }));
+    const wrap = make("div", { className: "better-logo" });
+    logo.replaceWith(wrap);
+    wrap.append(logo);
+    window.populateInfo = (info) => {
+      const ours = String(info.repo).toLowerCase() === "better-wled/better-wled";
+      if (ours) wrap.append(plaster); else plaster.remove();
+      return original(ours ? { ...info, ver: `${info.ver}-better`, cn: `Better ${info.cn || "WLED"}` } : info);
+    };
+  }
 
   /* --- The offer to install --- */
   async function api(path, body) {
@@ -167,6 +186,7 @@
       const arrange = () => { if (wide.matches) toolbar.append(picker); else toolbar.parentElement.before(picker); window.size?.(); };
       wide.addEventListener("change", arrange);
       arrange();
+      brand();
       ask();
     }
     list();

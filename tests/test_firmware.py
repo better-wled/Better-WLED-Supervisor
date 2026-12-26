@@ -214,7 +214,7 @@ class FirmwareTest(Base):
         self.assertIn("Wi-Fi", await self.post(f"upgrade/{mac}", status=400))
         one = await self.post(f"upgrade/{mac}", {"wifi": WIFI})
         job = await self.finished(one)
-        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
+        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running Better WLED 16.1.0"))
         self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
         self.assertEqual(await self.offer(), {})
         self.latest = "v16.2.0"
@@ -422,7 +422,7 @@ class FirmwareTest(Base):
         self.trust_known(self.client.app["firmware"])
         await self.post(f"update/{one}")
         job = await self.finished(one)
-        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
+        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running Better WLED 16.1.0"))
         _, headers, body = next(r for r in self.wled.requests if r[0] == "POST /update")
         self.assertIn("Content-Length", headers)
         self.assertIn((firmware.DATA / f"cache/images/{one}/firmware.bin").read_bytes(), body)
@@ -477,7 +477,7 @@ class FirmwareTest(Base):
         updates = [r for r in self.wled.requests if r[0].startswith("POST /update")]
         self.assertNotIn("signature", updates[0][0])
         self.wled.info["uptime"] = 500
-        self.assertEqual((await self.install(one))["step"], "Done. Running WLED 16.1.0")
+        self.assertEqual((await self.install(one))["step"], "Done. Running Better WLED 16.1.0")
         updates = [r for r in self.wled.requests if r[0].startswith("POST /update")]
         self.assertIn("signature=", updates[1][0])
 
