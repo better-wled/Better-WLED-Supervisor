@@ -56,9 +56,13 @@ KEEP_BACKUPS = 5
 CHECK_EVERY = 6 * 3600
 FREE_SPACE = 5 * 1024**3
 # Home Assistant runs on the same machine and always goes first. In bytes:
-START_MEMORY = 900 * 2**20    # free memory needed to start building
-LOW_MEMORY = 300 * 2**20      # a build is stopped before less than this is left
-COMPILER_MEMORY = 500 * 2**20  # what one compiler may need
+START_MEMORY = 500 * 2**20    # free memory needed to start building; a build takes up to 390
+LOW_MEMORY = 100 * 2**20      # a build is stopped before less than this is left
+COMPILER_MEMORY = 300 * 2**20  # what each further compiler may need
+# Less memory for compiling and linking, for the same firmware: free memory sooner, and leave out what
+# is only for debugging (also see lean.py). Without these, linking alone takes 370 MB.
+FRUGAL = ("-g1 --param ggc-min-expand=25 --param ggc-min-heapsize=16384 "
+          "-Wl,--no-keep-memory -Wl,--reduce-memory-overheads")
 LOW_SPACE = 500 * 2**20
 # Each command of a build gives way to everything else, and is the first to go if memory runs out.
 # A machine that does not allow one of these still builds.
@@ -738,6 +742,8 @@ class Firmware:
             "PLATFORMIO_BUILD_DIR": str(self.cache / "source/.pio/build" / board),
             "PLATFORMIO_SETTING_ENABLE_TELEMETRY": "no",
             "PLATFORMIO_RUN_JOBS": str(compilers),
+            "PLATFORMIO_BUILD_FLAGS": FRUGAL,
+            "PLATFORMIO_EXTRA_SCRIPTS": f"post:{HERE / 'lean.py'}",
             "NO_COLOR": "1",
         }
         process = await asyncio.create_subprocess_exec(
@@ -791,7 +797,7 @@ class Firmware:
     async def compile(self, job: Job, environment: str, source: pathlib.Path, board: str) -> None:
         free = memory()
         # Half of the processor stays free, or Home Assistant would stop responding and be restarted.
-        compilers = max(1, min((os.cpu_count() or 1) // 2, (free - LOW_MEMORY) // COMPILER_MEMORY))
+        compilers = max(1, min((os.cpu_count() or 1) // 2, (free - START_MEMORY) // COMPILER_MEMORY + 1))
         job.log.append(f"{free // 2**20} MB of memory free, {compilers} compiler(s) at a time")
         try:
             await self.command(job, "pio", "run", "-e", environment, cwd=source, board=board, compilers=compilers)

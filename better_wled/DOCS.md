@@ -12,7 +12,7 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
 2. Enter your Wi-Fi details under **WiFi**, if you have not done so before.
 3. Choose **Build firmware**. The first build downloads the compilers and takes longest, on a small
    machine possibly several hours. Home Assistant goes first: a build uses at most half of the processor,
-   needs 900 MB of free memory, and is stopped if memory runs low.
+   needs 500 MB of free memory, and is stopped if memory runs low.
 4. Plug the device into your computer and choose **Install over USB**. This needs Chrome or Edge, and
    Home Assistant opened with https. If that is not possible, download the file and install it with
    [web.esphome.io](https://web.esphome.io).

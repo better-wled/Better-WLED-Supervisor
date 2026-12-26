@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.1
+
+- Building firmware needs much less memory: 500 MB free instead of 900 MB. The firmware stays the same, so
+  controllers do not need an update for this
+
 ## 1.7.0
 
 - Controllers now have two versions: WLED's, and Better WLED's for what this app adds to the firmware. The

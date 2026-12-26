@@ -48,7 +48,7 @@ Configuration tab.
 What you need:
 
 - A fixed IP address for Home Assistant, and port 8098 on it open to your controllers.
-- 900 MB of free memory while building, better more. A build is stopped before Home Assistant runs short.
+- 500 MB of free memory while building, better more. A build is stopped before Home Assistant runs short.
 - About 5 GB of free space. The compilers are downloaded on the first build.
 - For USB: Chrome or Edge on a computer, and Home Assistant opened with https. Otherwise, download the
   file from the app and install it with [web.esphome.io](https://web.esphome.io).

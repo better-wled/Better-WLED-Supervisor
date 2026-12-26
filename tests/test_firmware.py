@@ -641,20 +641,20 @@ class FirmwareTest(Base):
                 return await self.finished(one)
         self.assertEqual((await build(lambda: 8000 * megabyte))["state"], "done")
         self.assertEqual(used, [2, 1])  # half of the processor; the last step compiles nothing
-        self.assertEqual((await build(lambda: 1000 * megabyte))["state"], "done")
+        self.assertEqual((await build(lambda: 577 * megabyte))["state"], "done")
         self.assertEqual(used, [1, 1])
         self.assertEqual((await build(lambda: 8000 * megabyte, cores=1))["state"], "done")
         self.assertEqual(used, [1, 1])
-        job = await build(lambda: 600 * megabyte)
+        job = await build(lambda: 400 * megabyte)
         self.assertEqual((job["state"], used), ("failed", []))
-        self.assertIn("600 MB is free", job["step"])
+        self.assertIn("400 MB is free", job["step"])
         # Memory runs low only with two compilers: go on with one. With one as well: stop.
         await self.post(f"save/{one}", device(defines="SLOW"))
-        low = lambda: (100 if used else 2000) * megabyte  # noqa: E731
+        low = lambda: (90 if used else 2000) * megabyte  # noqa: E731
         started = asyncio.get_running_loop().time()
         job = await build(low)
         self.assertEqual((job["state"], used), ("failed", [2, 1]))
-        self.assertIn("only 100 MB", job["step"])
+        self.assertIn("only 90 MB", job["step"])
         self.assertLess(asyncio.get_running_loop().time() - started, 10)
         await self.post(f"save/{one}", device())
 
