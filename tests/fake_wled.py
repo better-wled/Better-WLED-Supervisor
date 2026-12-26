@@ -34,6 +34,7 @@ class FakeWLED:
         }
         self.pin = ""
         self.locked = False
+        self.update_locked = False
         self.requests: list[tuple[str, dict, bytes]] = []
         self.sockets: set[web.WebSocketResponse] = set()
 
@@ -74,6 +75,14 @@ class FakeWLED:
             return self.message("Settings saved.", "RP")
         if path == "/reset":
             return self.message("Rebooting now...", "RP")
+        if path == "/update" and self.update_locked:
+            page = self.message("Access Denied<br>Please unlock OTA in security settings!")
+            page.set_status(401)
+            return page
+        if path == "/update" and request.method == "POST":
+            # Restarts with the new version.
+            self.info.update(ver="16.1.0", uptime=1)
+            return self.message("Update successful! Rebooting...", "RP")
         if path == "/upload":
             return web.Response(text="File Uploaded!")
         if path == "/edit" and "func" in request.query:

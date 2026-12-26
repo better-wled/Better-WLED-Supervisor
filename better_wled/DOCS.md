@@ -3,6 +3,24 @@
 Start the app and turn on **Show in sidebar**. Controllers in Home Assistant's WLED integration appear
 by themselves.
 
+## Set up a new device
+
+1. Open **Firmware**, enter your Wi-Fi details and save them.
+2. Choose **Add a device**, give it a name, choose its board, add its LEDs and save.
+3. Choose **Build firmware**. The first build downloads the compilers and takes longest.
+4. Plug the device into your computer and choose **Install over USB**. This needs Chrome or Edge, and
+   Home Assistant opened with https. If that is not possible, download the file and install it with
+   [web.esphome.io](https://web.esphome.io).
+5. Add the device to Home Assistant's WLED integration when it is discovered.
+
+## Update a controller
+
+Under **Firmware**, choose **Add a device** and pick the controller. When a new WLED version is out,
+**Update** builds it and sends it over the network. The controller keeps its settings and presets, so
+changes to Wi-Fi, LEDs or pins under **Firmware** only apply to new or erased devices.
+
+If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.
+
 ## Extra controllers
 
 For controllers that are not in the integration, add a name and an IP address under

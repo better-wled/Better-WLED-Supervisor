@@ -1,0 +1,760 @@
+"""Builds WLED on this machine and installs it over USB (from the browser) or over the network.
+
+/data/firmware.json      Wi-Fi details and the devices to build for
+/data/cache/source       WLED at the version being built
+/data/cache/platformio   compilers
+/data/cache/images/<id>  finished firmware, which contains the Wi-Fi password
+"""
+
+import asyncio
+import collections
+import configparser
+import dataclasses
+import hashlib
+import json
+import logging
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import signal
+import time
+
+import aiohttp
+from aiohttp import web
+
+log = logging.getLogger("better_wled.firmware")
+
+HERE = pathlib.Path(__file__).parent
+DATA = pathlib.Path(os.environ.get("DATA_DIR", "/data"))
+WLED_REPO = "wled/WLED"
+API = "https://api.github.com"
+RAW = "https://raw.githubusercontent.com"
+# WLED keeps the address it was built from in the firmware.
+ORIGIN = "https://github.com/better-wled/Better-WLED"
+CHECK_EVERY = 6 * 3600
+FREE_SPACE = 5 * 1024**3
+BUILD_TIMEOUT = 3 * 3600
+CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3"}
+TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
+NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
+
+LED_TYPES = {
+    "WS2812_RGB": 1, "SK6812_RGBW": 1, "WS2811_400KHZ": 1, "TM1814": 1, "WS2805": 1, "FW1906": 1,
+    "UCS8903": 1, "UCS8904": 1, "APA106": 1, "TM1829": 1, "TM1914": 1, "SM16825": 1, "GS8608": 1,
+    "WS2812_WWA": 1, "WS2812_1CH_X3": 1,
+    "WS2801": 2, "APA102": 2, "LPD8806": 2, "P9813": 2, "LPD6803": 2,
+    "ONOFF": 1, "ANALOG_1CH": 1, "ANALOG_2CH": 2, "ANALOG_3CH": 3, "ANALOG_4CH": 4, "ANALOG_5CH": 5,
+}
+
+
+class Invalid(Exception):
+    """Something the user entered cannot be used."""
+
+
+class Failed(Exception):
+    """A build or update did not work; the text is shown to the user."""
+
+
+def c_string(value: str) -> str:
+    """Quote as a C string; octal escapes keep quotes, backslashes and UTF-8 intact."""
+    return '"' + "".join(
+        chr(b) if chr(b).isascii() and (chr(b).isalnum() or chr(b) in " -_.") else f"\\{b:03o}"
+        for b in value.encode()
+    ) + '"'
+
+
+def text(data: dict, key: str, label: str, low: int, high: int) -> str:
+    value = data.get(key) or ""
+    if not isinstance(value, str) or any(ord(char) < 32 for char in value):
+        raise Invalid(f"{label} contains characters that cannot be used.")
+    if value and not low <= len(value.encode()) <= high:
+        raise Invalid(f"{label} must be {low} to {high} characters long.")
+    return value
+
+
+def number(value, label: str, low: int, high: int) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        raise Invalid(f"{label} must be a whole number.") from None
+    if not low <= value <= high:
+        raise Invalid(f"{label} must be between {low} and {high}.")
+    return value
+
+
+def clean_wifi(data: dict, old: dict) -> dict:
+    """An empty password means: keep the one we have, unless the network changed."""
+    ssid = text(data, "ssid", "Network name", 1, 32)
+    password = text(data, "password", "Wi-Fi password", 8, 64)
+    if not password and ssid == old.get("ssid"):
+        password = old.get("password", "")
+    if password and not ssid:
+        raise Invalid("Enter the network name for this Wi-Fi password.")
+    return {"ssid": ssid, "password": password}
+
+
+def clean_device(data: dict, old: dict) -> dict:
+    """Check everything that ends up in source code or a build file."""
+    name = text(data, "name", "Name", 1, 32).strip()
+    if not name:
+        raise Invalid("Enter a name.")
+    board = data.get("board") or ""
+    if not isinstance(board, str) or not re.fullmatch(r"\w+", board):
+        raise Invalid("Choose a board.")
+    hostname = text(data, "hostname", "Network address", 1, 32).lower()
+    if hostname and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", hostname):
+        raise Invalid("Network address can only have letters, digits and hyphens.")
+
+    outputs = []
+    for index, output in enumerate(data.get("outputs") or [], 1):
+        kind = output.get("type")
+        if kind not in LED_TYPES:
+            raise Invalid(f"Choose an LED type for output {index}.")
+        pins = [p for p in re.split(r"[\s,]+", str(output.get("pins", ""))) if p]
+        pins = [number(pin, f"Pin of output {index}", 0, 48) for pin in pins]
+        if len(pins) != LED_TYPES[kind]:
+            needed = LED_TYPES[kind]
+            raise Invalid(f"Output {index} needs " + (
+                "one pin." if needed == 1 else f"{needed} pins, separated by commas."
+            ))
+        count = number(output.get("count"), f"LED count of output {index}", 1, 8192)
+        if count is None:
+            raise Invalid(f"Enter the LED count of output {index}.")
+        outputs.append({"type": kind, "pins": ",".join(map(str, pins)), "count": count})
+    used = [pin for output in outputs for pin in output["pins"].split(",")]
+    if len(used) != len(set(used)):
+        raise Invalid("Two LED outputs use the same pin.")
+
+    usermods = data.get("usermods") or ""
+    if not isinstance(usermods, str) or not re.fullmatch(r"[\w\s,+-]*", usermods):
+        raise Invalid("Usermods must be names from WLED's usermods folder.")
+    defines = []
+    for line in str(data.get("defines") or "").splitlines():
+        line = re.sub(r"^-D\s*", "", line.strip())
+        if not line:
+            continue
+        if not re.fullmatch(r"[A-Za-z_]\w*(=[\w.,+-]+)?", line):
+            raise Invalid(f"“{line}” is not a build option. Use NAME or NAME=VALUE.")
+        defines.append(line)
+    if any(re.match(r"(CLIENT_|WLED_RELEASE_NAME|WLED_OTA_PASS|WLED_USE_MY_CONFIG)", d) for d in defines):
+        raise Invalid("Wi-Fi, release name and update password cannot be set as build options.")
+
+    milliamps = number(data.get("milliamps"), "Current limit", 0, 65000)
+    if milliamps and milliamps < 250:
+        raise Invalid("Current limit must be 0 (off) or at least 250 mA.")
+
+    ap_password = text(data, "ap_password", "Hotspot password", 8, 63)
+    if not ap_password and not data.get("clear_ap_password"):
+        ap_password = old.get("ap_password", "")
+    mac = data.get("mac") or ""
+    return {
+        "name": name,
+        "board": board,
+        "hostname": hostname,
+        "outputs": outputs,
+        "milliamps": milliamps,
+        "button": number(data.get("button"), "Button pin", -1, 48),
+        "relay": number(data.get("relay"), "Relay pin", -1, 48),
+        "infrared": number(data.get("infrared"), "Infrared pin", -1, 48),
+        "ap_password": ap_password,
+        "usermods": " ".join(re.split(r"[\s,]+", usermods)).strip(),
+        "defines": "\n".join(defines),
+        "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
+        "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
+    }
+
+
+def my_config(device: dict, wifi: dict) -> str:
+    """WLED's own file for personal defaults, wled00/my_config.h."""
+    defines = {
+        "CLIENT_SSID": c_string(wifi["ssid"]),
+        "CLIENT_PASS": c_string(wifi["password"]),
+        "SERVERNAME": c_string(device["name"]),
+    }
+    if device["hostname"]:
+        defines["MDNS_NAME"] = c_string(device["hostname"])
+    if outputs := device["outputs"]:
+        defines["LED_TYPES"] = ",".join(f"TYPE_{output['type']}" for output in outputs)
+        defines["DATA_PINS"] = ",".join(output["pins"] for output in outputs)
+        defines["PIXEL_COUNTS"] = ",".join(str(output["count"]) for output in outputs)
+    for key, macro in (
+        ("milliamps", "ABL_MILLIAMPS_DEFAULT"), ("button", "BTNPIN"),
+        ("relay", "RLYPIN"), ("infrared", "IRPIN"),
+    ):
+        if device[key] is not None:
+            defines[macro] = str(device[key])
+    if device["ap_password"]:
+        defines["WLED_AP_SSID"] = defines["SERVERNAME"]
+        defines["WLED_AP_PASS"] = c_string(device["ap_password"])
+    # Some boards set these too; the values here win.
+    return "#pragma once\n" + "".join(
+        f"#undef {name}\n#define {name} {value}\n" for name, value in defines.items()
+    )
+
+
+def override_ini(device: dict) -> str:
+    """WLED's own file for personal boards, platformio_override.ini."""
+    board = device["board"]
+    lines = [f"[env:better_{board}]", f"extends = env:{board}"]
+    if device["defines"]:
+        lines.append(f"build_flags = ${{env:{board}.build_flags}}")
+        lines += [f"  -D {define}" for define in device["defines"].split("\n")]
+    if device["usermods"]:
+        lines.append(f"custom_usermods = ${{env:{board}.custom_usermods}} {device['usermods']}")
+    return "\n".join(lines) + "\n"
+
+
+def parse_boards(ini: str) -> list[dict]:
+    """The boards of a WLED version, with the release name each one reports."""
+    parser = configparser.RawConfigParser(strict=False, inline_comment_prefixes=(";",))
+    parser.read_string(ini)
+
+    def option(section: str, key: str, depth: int = 0) -> str:
+        if depth > 5 or not parser.has_section(section):
+            return ""
+        if parser.has_option(section, key):
+            return parser.get(section, key)
+        return option(parser.get(section, "extends", fallback="").strip(), key, depth + 1)
+
+    boards = []
+    for section in parser.sections():
+        if not section.startswith("env:"):
+            continue
+        names = re.findall(r'-D\s*WLED_RELEASE_NAME=\\"([^"\\]+)\\"', option(section, "build_flags"))
+        board = section.removeprefix("env:")
+        if names and board != "usermods" and "debug" not in board:
+            chip = re.match(r"ESP32-[SC]\d|ESP32|ESP", names[-1])[0] if names[-1].startswith("ESP") else ""
+            boards.append(
+                {"id": board, "release": names[-1], "chip": "ESP8266" if chip == "ESP" else chip}
+            )
+    return boards
+
+
+def version_key(version: str) -> tuple:
+    """16.1.0-rc1 comes before 16.1.0."""
+    numbers, _, suffix = version.removeprefix("v").partition("-")
+    return [int(part) for part in re.findall(r"\d+", numbers)], not suffix, suffix
+
+
+@dataclasses.dataclass
+class Job:
+    device: str
+    name: str
+    install: bool
+    state: str = "waiting"  # waiting, running, done, failed, cancelled
+    step: str = "Waiting for the build before it"
+    log: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=400))
+    started: float = 0.0
+    seconds: int = 0
+
+    def public(self) -> dict:
+        seconds = int(time.monotonic() - self.started) if self.state == "running" else self.seconds
+        return {
+            "device": self.device, "name": self.name, "install": self.install,
+            "state": self.state, "step": self.step, "seconds": seconds,
+        }
+
+
+class Firmware:
+    def __init__(self, app: web.Application, refresh_devices) -> None:
+        self.app = app
+        self.refresh_devices = refresh_devices
+        self.file = DATA / "firmware.json"
+        self.cache = DATA / "cache"
+        self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}}
+        if self.file.exists():
+            self.data.update(json.loads(self.file.read_text()))
+        self.jobs: list[Job] = []
+        self.wake = asyncio.Event()
+        self.running: asyncio.Task | None = None
+        self.check_error = ""
+        self.checked = float("-inf")
+        self.check_lock = asyncio.Lock()
+
+    def save(self) -> None:
+        temporary = self.file.with_suffix(".tmp")
+        with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as file:
+            json.dump(self.data, file, indent=1)
+        temporary.replace(self.file)
+
+    # --- WLED releases -------------------------------------------------------------------------
+
+    async def check_release(self, force: bool = False) -> None:
+        async with self.check_lock:
+            if not force and time.monotonic() - self.checked < CHECK_EVERY:
+                return
+            self.checked = time.monotonic()
+            try:
+                timeout = aiohttp.ClientTimeout(total=20)
+                async with self.app["ws"].get(
+                    f"{API}/repos/{WLED_REPO}/releases/latest", timeout=timeout
+                ) as response:
+                    response.raise_for_status()
+                    tag = (await response.json())["tag_name"]
+                if not TAG.fullmatch(tag):
+                    raise ValueError(f"unexpected version {tag!r}")
+                if tag != self.data["release"].get("tag"):
+                    async with self.app["ws"].get(
+                        f"{RAW}/{WLED_REPO}/{tag}/platformio.ini",
+                        timeout=timeout,
+                    ) as response:
+                        response.raise_for_status()
+                        boards = parse_boards(await response.text())
+                    if not boards:
+                        raise ValueError(f"no boards found in WLED {tag}")
+                    self.data["release"] = {"tag": tag, "boards": boards}
+                    self.save()
+                    log.info("Latest WLED release: %s", tag)
+                self.check_error = ""
+            except (*NETWORK_ERRORS, configparser.Error) as err:
+                log.warning("Could not check for WLED releases: %r", err)
+                self.check_error = "Could not check GitHub for new WLED versions."
+                self.checked += 300 - CHECK_EVERY  # try again in five minutes
+
+    async def check_regularly(self) -> None:
+        while True:
+            await self.check_release()
+            await asyncio.sleep(300)
+
+    # --- Devices -------------------------------------------------------------------------------
+
+    async def controllers(self) -> list[dict]:
+        """What the controllers in the dropdown say about themselves."""
+        async def ask(device) -> dict | None:
+            try:
+                info = await self.info(device.host)
+                return {
+                    "id": device.id, "name": device.name, "host": device.host,
+                    "mac": str(info["mac"]).lower(), "version": str(info["ver"]),
+                    "release": str(info.get("release", "")), "own_name": str(info.get("name", "")),
+                }
+            except NETWORK_ERRORS:
+                return None
+
+        await self.refresh_devices(self.app)
+        found = await asyncio.gather(*(ask(d) for d in list(self.app["devices"].values())))
+        return [controller for controller in found if controller]
+
+    async def info(self, host: str) -> dict:
+        async with self.app["http"].get(
+            f"http://{host}/json/info", timeout=aiohttp.ClientTimeout(total=5)
+        ) as response:
+            response.raise_for_status()
+            return await response.json(content_type=None)
+
+    def link(self, controllers: list[dict]) -> None:
+        """Recognize a device installed over USB by its name once it is on the network."""
+        taken = {device["mac"] for device in self.data["devices"].values()}
+        changed = False
+        for device_id, device in self.data["devices"].items():
+            if device["mac"] or not self.image(device_id):
+                continue
+            matches = [
+                c for c in controllers if c["own_name"] == device["name"] and c["mac"] not in taken
+            ]
+            if len(matches) == 1:
+                device["mac"] = matches[0]["mac"]
+                taken.add(device["mac"])
+                changed = True
+        if changed:
+            self.save()
+
+    def wifi(self, device: dict) -> dict:
+        return device["wifi"] if device["wifi"]["ssid"] else self.data["wifi"]
+
+    def fingerprint(self, device: dict, tag: str) -> str:
+        """Changes when the firmware would."""
+        return hashlib.sha256(
+            f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}".encode()
+        ).hexdigest()
+
+    def image(self, device_id: str) -> dict | None:
+        path = self.cache / "images" / device_id / "image.json"
+        return json.loads(path.read_text()) if path.exists() else None
+
+    async def state(self) -> dict:
+        await self.check_release()
+        controllers = await self.controllers()
+        self.link(controllers)
+        by_mac = {controller["mac"]: controller for controller in controllers}
+        release = self.data["release"]
+        tag = release.get("tag", "")
+        devices = []
+        for device_id, device in self.data["devices"].items():
+            image = self.image(device_id)
+            controller = by_mac.get(device["mac"])
+            public = {**device, "id": device_id, "has_ap_password": bool(device["ap_password"])}
+            del public["ap_password"]
+            public["wifi"] = {"ssid": device["wifi"]["ssid"]}
+            public["controller"] = controller
+            public["image"] = image and {
+                "version": image["version"], "chip": image["chip"],
+                "current": bool(tag) and image["fingerprint"] == self.fingerprint(device, tag),
+            }
+            public["update"] = bool(
+                tag and controller and version_key(controller["version"]) < version_key(tag)
+            )
+            devices.append(public)
+        linked = {device["mac"] for device in self.data["devices"].values()}
+        return {
+            "version": tag.removeprefix("v"),
+            "boards": release.get("boards", []),
+            "led_types": LED_TYPES,
+            "check_error": self.check_error,
+            "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
+            "devices": sorted(devices, key=lambda device: device["name"].lower()),
+            "controllers": [c for c in controllers if c["mac"] not in linked],
+            "jobs": self.public_jobs(),
+        }
+
+    def public_jobs(self) -> list[dict]:
+        return [job.public() for job in self.jobs]
+
+    # --- Building ------------------------------------------------------------------------------
+
+    def queue(self, device_id: str, install: bool) -> None:
+        if any(j.device == device_id and j.state in ("waiting", "running") for j in self.jobs):
+            raise Invalid("This device is already being built.")
+        device = self.data["devices"][device_id]
+        if not self.wifi(device)["ssid"]:
+            raise Invalid("Enter your Wi-Fi details first.")
+        if not self.data["release"].get("tag"):
+            raise Invalid("WLED's latest version is not known yet. Check your internet connection.")
+        self.jobs = [job for job in self.jobs if job.device != device_id]
+        self.jobs.append(Job(device_id, device["name"], install))
+        self.wake.set()
+
+    async def cancel(self, device_id: str) -> None:
+        for job in self.jobs:
+            if job.device == device_id and job.state in ("waiting", "running"):
+                if job.step.startswith("Sending"):
+                    raise Invalid("The firmware is already being sent. Let it finish.")
+                was_running = job.state == "running"
+                job.state, job.step = "cancelled", "Cancelled"
+                if was_running and self.running:
+                    self.running.cancel()
+
+    async def work(self) -> None:
+        """Run jobs one after another; compiling needs all the memory there is."""
+        while True:
+            job = next((job for job in self.jobs if job.state == "waiting"), None)
+            if job is None:
+                self.wake.clear()
+                await self.wake.wait()
+                continue
+            job.state, job.started = "running", time.monotonic()
+            self.running = asyncio.create_task(self.run(job))
+            try:
+                await asyncio.wait([self.running])
+            finally:
+                self.running.cancel()  # only has an effect when the app stops
+            job.seconds = int(time.monotonic() - job.started)
+            if self.running.cancelled():
+                job.state, job.step = "cancelled", "Cancelled"
+            elif err := self.running.exception():
+                job.state = "failed"
+                job.step = str(err) if isinstance(err, Failed) else f"Unexpected error: {type(err).__name__}: {err}"
+                log.warning("%s: %s", job.name, job.step, exc_info=None if isinstance(err, Failed) else err)
+            else:
+                job.state = "done"
+
+    async def run(self, job: Job) -> None:
+        device = dict(self.data["devices"][job.device])
+        tag = self.data["release"]["tag"]
+        image = self.image(job.device)
+        if not image or image["fingerprint"] != self.fingerprint(device, tag):
+            await self.build(job, device, tag)
+        if job.install:
+            await self.install(job, device)
+        else:
+            job.step = "Firmware is ready"
+
+    async def command(self, job: Job, *args: str, cwd: pathlib.Path, board: str = "") -> None:
+        cores = os.cpu_count() or 1
+        environment = {
+            # Not our whole environment: downloaded build scripts must not get Home Assistant's token.
+            **{k: v for k, v in os.environ.items() if k in ("PATH", "LANG") or k.lower().endswith("_proxy")
+               or k in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")},
+            "HOME": str(self.cache),
+            "GIT_TERMINAL_PROMPT": "0",
+            "PLATFORMIO_CORE_DIR": str(self.cache / "platformio"),
+            # One per board: PlatformIO empties the folder when the build options change.
+            "PLATFORMIO_BUILD_DIR": str(self.cache / "source/.pio/build" / board),
+            "PLATFORMIO_SETTING_ENABLE_TELEMETRY": "no",
+            "PLATFORMIO_RUN_JOBS": str(max(1, min(cores, memory() // 700_000_000))),
+            "NO_COLOR": "1",
+        }
+        process = await asyncio.create_subprocess_exec(
+            *args, cwd=cwd, env=environment, start_new_session=True, limit=2**20,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            async with asyncio.timeout(BUILD_TIMEOUT):
+                while line := await process.stdout.readline():
+                    job.log.append(re.sub(r"\x1b\[[\d;]*m", "", line.decode(errors="replace")).rstrip())
+                code = await process.wait()
+        except TimeoutError:
+            raise Failed("The build took more than three hours and was stopped.") from None
+        finally:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                await process.wait()
+        if code:
+            raise Failed("The build failed. The log shows why.")
+
+    async def build(self, job: Job, device: dict, tag: str) -> None:
+        source = self.cache / "source"
+        self.cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+        marker = source / ".better-wled-tag"
+        if not marker.exists() or marker.read_text() != tag:
+            await asyncio.to_thread(shutil.rmtree, source, True)
+            if shutil.disk_usage(self.cache).free < FREE_SPACE:
+                raise Failed("Not enough storage: building needs about 5 GB of free space.")
+            job.step = f"Downloading WLED {tag}"
+            await self.command(
+                job, "git", "clone", "--quiet", "--depth", "1", "--branch", tag,
+                f"https://github.com/{WLED_REPO}.git", str(source), cwd=self.cache,
+            )
+            await self.command(job, "git", "remote", "set-url", "origin", ORIGIN, cwd=source)
+            # Build the web pages now. If the first compile did it, PlatformIO would notice new source
+            # files afterwards and throw the finished firmware away.
+            await self.command(job, "npm", "ci", "--no-audit", "--no-fund", cwd=source)
+            await self.command(job, "npm", "run", "build", cwd=source)
+            marker.write_text(tag)
+
+        wifi = self.wifi(device)
+        fingerprint = self.fingerprint(device, tag)
+        (source / "wled00/my_config.h").write_text(my_config(device, wifi))
+        (source / "platformio_override.ini").write_text(override_ini(device))
+        if "WLED_USE_MY_CONFIG" not in (source / "platformio.ini").read_text():
+            raise Failed(f"WLED {tag} no longer supports built-in settings. Better WLED needs an update.")
+        first = not (self.cache / "platformio/platforms").exists()
+        job.step = "Building" + (" (the first time also downloads the compilers)" if first else "")
+        environment = f"better_{device['board']}"
+        await self.command(job, "pio", "run", "-e", environment, cwd=source, board=device["board"])
+        job.step = "Preparing the files"
+        await self.command(job, "pio", "run", "-e", environment, "-t", "idedata", cwd=source, board=device["board"])
+        await asyncio.to_thread(
+            self.collect, job.device, source / ".pio/build" / device["board"] / environment, tag, wifi, fingerprint
+        )
+
+    def collect(
+        self, device_id: str, built: pathlib.Path, tag: str, wifi: dict, fingerprint: str
+    ) -> None:
+        """Keep the parts of a finished build, once they are known to be right."""
+        firmware = (built / "firmware.bin").read_bytes()
+        for value in (wifi["ssid"], wifi["password"]):
+            if value and value.encode() + b"\0" not in firmware:
+                raise Failed("The Wi-Fi details did not end up in the firmware.")
+        extra = json.loads((built / "idedata.json").read_text()).get("extra", {})
+        parts = [(int(part["offset"], 0), pathlib.Path(part["path"]).read_bytes())
+                 for part in extra.get("flash_images", [])]
+        chip = CHIPS.get(firmware[12]) if parts else "ESP8266"
+        if firmware[:1] != b"\xe9" or not chip:
+            raise Failed("The finished firmware is for an unknown chip.")
+        parts.append((int(extra.get("application_offset") or ("0x10000" if parts else "0"), 0), firmware))
+
+        # One file for an empty device: the parts at their places, erased flash (0xff) between them.
+        factory = bytearray()
+        for offset, content in sorted(parts):
+            if offset < len(factory):
+                raise Failed("The parts of the firmware overlap.")
+            factory += b"\xff" * (offset - len(factory)) + content
+
+        images = self.cache / "images"
+        images.mkdir(mode=0o700, exist_ok=True)
+        temporary = images / f"{device_id}.tmp"
+        shutil.rmtree(temporary, ignore_errors=True)
+        temporary.mkdir()
+        (temporary / "firmware.bin").write_bytes(firmware)
+        (temporary / "factory.bin").write_bytes(factory)
+        (temporary / "image.json").write_text(json.dumps(
+            {"version": tag.removeprefix("v"), "chip": chip, "fingerprint": fingerprint}
+        ))
+        shutil.rmtree(images / device_id, ignore_errors=True)
+        temporary.rename(images / device_id)
+
+    # --- Installing over the network -----------------------------------------------------------
+
+    async def install(self, job: Job, device: dict) -> None:
+        job.step = "Looking for the controller"
+        controller = next(
+            (c for c in await self.controllers() if c["mac"] == device["mac"]), None
+        ) if device["mac"] else None
+        if controller is None:
+            raise Failed("The firmware is ready, but the controller is not responding.")
+        host = controller["host"]
+        before = await self.info(host)
+        chip = str(before.get("arch", "")).upper()
+        # The classic chip is reported as "esp32" or by model, such as "ESP32-D0WDQ6".
+        if re.match(r"ESP32-(D|U|PICO|S0)", chip):
+            chip = "ESP32"
+        image = self.image(job.device)
+        if chip != image["chip"]:
+            raise Failed(f"This firmware is for {image['chip']}, but the controller is {chip}.")
+
+        async with self.app["http"].get(f"http://{host}/update") as response:
+            if response.status != 200:
+                raise Failed(f"The controller refuses updates: {plain(await response.text())}")
+        job.step = "Sending the firmware. Keep the controller powered"
+        firmware = (self.cache / "images" / job.device / "firmware.bin").read_bytes()
+        form = aiohttp.FormData()
+        form.add_field(
+            "update", firmware, filename="firmware.bin", content_type="application/octet-stream"
+        )
+        try:
+            async with self.app["http"].post(
+                f"http://{host}/update", data=form,
+                timeout=aiohttp.ClientTimeout(total=300, sock_connect=8),
+            ) as response:
+                answer = plain(await response.text())
+                if response.status != 200:
+                    raise Failed(f"The controller refused the firmware: {answer}")
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise Failed(f"The connection broke while sending: {err or 'no answer'}. "
+                         "The controller keeps its old firmware; try again.") from None
+
+        job.step = "Waiting for the controller to restart"
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            await asyncio.sleep(3)
+            try:
+                after = await self.info(host)
+            except NETWORK_ERRORS:
+                continue
+            if after.get("uptime", 0) >= before.get("uptime", 0) + 3 and after["ver"] == before["ver"]:
+                continue  # has not restarted yet
+            if after["ver"] != image["version"]:
+                raise Failed(f"The controller restarted, but still runs WLED {after['ver']}.")
+            job.step = f"Running WLED {after['ver']}"
+            return
+        raise Failed("The controller took the firmware but did not come back within 90 seconds.")
+
+
+def plain(page: str) -> str:
+    page = re.sub(r"<(script|style|title).*?</\1>|<[^>]+>", " ", page, flags=re.S)
+    return " ".join(page.split())[:200]
+
+
+def memory() -> int:
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+
+
+# --- Web --------------------------------------------------------------------------------------
+
+async def show_page(request: web.Request) -> web.Response:
+    return web.Response(
+        text=(HERE / "firmware.html").read_text(),
+        content_type="text/html",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+async def get_state(request: web.Request) -> web.Response:
+    return web.json_response(await request.app["firmware"].state())
+
+
+async def get_jobs(request: web.Request) -> web.Response:
+    return web.json_response(request.app["firmware"].public_jobs())
+
+
+async def get_log(request: web.Request) -> web.Response:
+    for job in request.app["firmware"].jobs:
+        if job.device == request.match_info["id"]:
+            return web.Response(text="\n".join(job.log))
+    raise web.HTTPNotFound
+
+
+async def change(request: web.Request) -> web.Response:
+    """All changes. JSON only, which other websites cannot send."""
+    firmware: Firmware = request.app["firmware"]
+    if request.content_type != "application/json":
+        raise web.HTTPUnsupportedMediaType
+    action, device_id = request.match_info["action"], request.match_info.get("id")
+    devices = firmware.data["devices"]
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise Invalid("Unexpected request.")
+        if device_id is not None and device_id not in devices:
+            raise Invalid("This device no longer exists.")
+        if action == "wifi" and device_id is None:
+            firmware.data["wifi"] = clean_wifi(body, firmware.data["wifi"])
+        elif action == "save":
+            device = clean_device(body, devices.get(device_id, {}))
+            if any(d["name"] == device["name"] for i, d in devices.items() if i != device_id):
+                raise Invalid("Another device already has this name.")
+            device_id = device_id or secrets.token_hex(4)
+            devices[device_id] = device
+        elif action == "delete" and device_id:
+            await firmware.cancel(device_id)
+            firmware.jobs = [
+                j for j in firmware.jobs if j.device != device_id or j is firmware_running(firmware)
+            ]
+            del devices[device_id]
+            shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
+        elif action in ("build", "update") and device_id:
+            firmware.queue(device_id, install=action == "update")
+        elif action == "cancel" and device_id:
+            await firmware.cancel(device_id)
+        elif action == "check" and device_id is None:
+            await firmware.check_release(force=True)
+        else:
+            raise web.HTTPNotFound
+    except (Invalid, AttributeError, json.JSONDecodeError) as err:
+        message = str(err) if isinstance(err, Invalid) else "Unexpected request."
+        return web.json_response({"error": message}, status=400)
+    firmware.save()
+    return web.json_response({"id": device_id})
+
+
+def firmware_running(firmware: Firmware) -> Job | None:
+    return next((job for job in firmware.jobs if job.state == "running"), None)
+
+
+async def get_file(request: web.Request) -> web.StreamResponse:
+    firmware: Firmware = request.app["firmware"]
+    device_id, name = request.match_info["id"], request.match_info["file"]
+    device, image = firmware.data["devices"].get(device_id), firmware.image(device_id)
+    if not device or not image:
+        raise web.HTTPNotFound
+    headers = {"Cache-Control": "no-store"}
+    if name == "manifest.json":  # read by the USB installer
+        return web.json_response({
+            "name": device["name"],
+            "version": image["version"],
+            "new_install_prompt_erase": True,
+            "builds": [{
+                "chipFamily": image["chip"], "parts": [{"path": "factory.bin", "offset": 0}]
+            }],
+        }, headers=headers)
+    safe = re.sub(r"[^A-Za-z0-9]+", "-", device["name"]).strip("-") or "device"
+    headers["Content-Disposition"] = f'attachment; filename="WLED_{image["version"]}_{safe}_{name}"'
+    return web.FileResponse(firmware.cache / "images" / device_id / name, headers=headers)
+
+
+def setup(app: web.Application, refresh_devices) -> None:
+    async def background(app: web.Application):
+        app["firmware"] = firmware = Firmware(app, refresh_devices)
+        tasks = [asyncio.create_task(firmware.work()), asyncio.create_task(firmware.check_regularly())]
+        yield
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        if firmware.running:
+            await asyncio.gather(firmware.running, return_exceptions=True)
+
+    app.cleanup_ctx.append(background)
+    app.router.add_get("/firmware/", show_page)
+    app.router.add_get("/firmware/state", get_state)
+    app.router.add_get("/firmware/jobs", get_jobs)
+    app.router.add_get("/firmware/log/{id}", get_log)
+    app.router.add_get(r"/firmware/files/{id:\w+}/{file:manifest\.json|factory\.bin|firmware\.bin}", get_file)
+    app.router.add_post(r"/firmware/{action:\w+}", change)
+    app.router.add_post(r"/firmware/{action:\w+}/{id:\w+}", change)
+    app.router.add_static("/firmware/usb", HERE / "usb")

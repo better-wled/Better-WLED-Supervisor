@@ -1,0 +1,295 @@
+import asyncio
+import json
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+ROOT = pathlib.Path(__file__).parent.parent
+sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
+import app as better_wled  # noqa: E402
+import firmware  # noqa: E402
+from fake_wled import FakeWLED  # noqa: E402
+
+INI = r"""
+[common]
+build_flags = -DWLED_USE_MY_CONFIG
+[env:esp32dev]
+build_flags = ${common.build_flags} -D WLED_RELEASE_NAME=\"ESP32\" #-D OLD
+[env:other]
+extends = env:esp32dev
+[env:esp32c3dev]
+build_flags = -D WLED_RELEASE_NAME=\"ESP32-C3\"
+"""
+# Stand-ins for git and PlatformIO: they leave the same files as the real ones.
+GIT = """#!/bin/sh
+[ "$1" = clone ] || exit 0
+for to; do :; done
+mkdir -p "$to/wled00"; echo "-DWLED_USE_MY_CONFIG" > "$to/platformio.ini"
+"""
+NPM = """#!/bin/sh
+[ "$1" = run ] && touch wled00/html_ui.h
+exit 0
+"""
+PIO = """#!/usr/bin/env python3
+import json, os, pathlib, re, sys, time
+config = pathlib.Path("wled00/my_config.h").read_text()
+assert pathlib.Path("wled00/html_ui.h").exists(), "PlatformIO would discard the first build"
+if "SLOW" in pathlib.Path("platformio_override.ini").read_text(): time.sleep(60)
+if "BROKEN" in pathlib.Path("platformio_override.ini").read_text(): print("error: broken"); sys.exit(1)
+print("token:", os.environ.get("SUPERVISOR_TOKEN"))
+out = pathlib.Path(os.environ["PLATFORMIO_BUILD_DIR"]) / sys.argv[3]; out.mkdir(parents=True, exist_ok=True)
+strings = [eval("b" + s) for s in re.findall(r'#define \\w+ (".*")', config)]
+chip = 5 if "c3" in sys.argv[3] else 0
+(out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + b"".join(s + b"\\0" for s in strings))
+(out / "bootloader.bin").write_bytes(b"BOOT")
+(out / "idedata.json").write_text(json.dumps({"extra": {"flash_images": [{"offset": "0x1000", "path": str(out / "bootloader.bin")}]}}))
+"""
+WIFI = {"ssid": 'My "Wi-Fi" é', "password": "pass\\word?!"}
+
+
+def device(**changes):
+    return {"name": "Desk", "board": "esp32dev", "outputs": [], **changes}
+
+
+class FirmwareTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        tools = self.tmp / "bin"
+        tools.mkdir()
+        for name, script in (("git", GIT), ("npm", NPM), ("pio", PIO)):
+            (tools / name).write_text(script)
+            (tools / name).chmod(0o755)
+        self.enterContext(unittest.mock.patch.dict(
+            os.environ, {"PATH": f"{tools}:{os.environ['PATH']}", "SUPERVISOR_TOKEN": "secret"}
+        ))
+        self.wled = FakeWLED("Desk", "16.0.0")
+        self.server = TestServer(self.wled.app())
+        await self.server.start_server()
+        options = self.tmp / "options.json"
+        host = f"127.0.0.1:{self.server.port}"
+        options.write_text(json.dumps({"devices": [{"name": "Desk lamp", "host": host}]}))
+        better_wled.OPTIONS, better_wled.SUPERVISOR_TOKEN = options, None
+        firmware.DATA = self.tmp / "data"
+        firmware.DATA.mkdir()
+        firmware.FREE_SPACE = 0
+
+        # A stand-in for GitHub.
+        self.latest, self.api_status = "v16.1.0", 200
+        github = web.Application()
+        github.router.add_get("/repos/wled/WLED/releases/latest", self.release)
+        github.router.add_get("/wled/WLED/{tag}/platformio.ini", self.ini)
+        self.github = TestServer(github)
+        await self.github.start_server()
+        firmware.API = firmware.RAW = str(self.github.make_url("")).rstrip("/")
+        self.client = TestClient(TestServer(better_wled.create_app()))
+        await self.client.start_server()
+        await self.post("check")
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        await self.server.close()
+        await self.github.close()
+
+    async def release(self, request):
+        return web.json_response({"tag_name": self.latest}, status=self.api_status)
+
+    async def ini(self, request):
+        return web.Response(text=INI if request.match_info["tag"] == self.latest else "")
+
+    async def test_new_release_is_offered(self):
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device())
+        await self.post(f"build/{one}")
+        await self.finished(one)
+        state = await self.state()
+        self.assertTrue(state["devices"][0]["image"]["current"])
+        self.latest = "v16.2.0"
+        await self.post("check")
+        state = await self.state()
+        self.assertEqual((state["version"], len(state["boards"])), ("16.2.0", 3))
+        self.assertTrue(state["devices"][0]["update"])
+        self.assertFalse(state["devices"][0]["image"]["current"])
+        # GitHub being down, or sending nonsense, keeps what is known.
+        for self.latest, self.api_status in (("v16.3.0", 503), ("v1; rm -rf", 200)):
+            await self.post("check")
+            state = await self.state()
+            self.assertEqual(state["version"], "16.2.0")
+            self.assertTrue(state["check_error"])
+
+    async def post(self, path, body=None, status=200):
+        response = await self.client.post(f"/firmware/{path}", json=body or {})
+        answer = await response.json()
+        self.assertEqual(response.status, status, answer)
+        return answer.get("error") if status != 200 else answer["id"]
+
+    async def state(self):
+        return await (await self.client.get("/firmware/state")).json()
+
+    async def finished(self, device_id, seconds=10):
+        async with asyncio.timeout(seconds):
+            while True:
+                jobs = await (await self.client.get("/firmware/jobs")).json()
+                job = next(job for job in jobs if job["device"] == device_id)
+                if job["state"] not in ("waiting", "running"):
+                    return job
+                await asyncio.sleep(0.05)
+
+    async def test_boards(self):
+        self.assertEqual(firmware.parse_boards(INI), [
+            {"id": "esp32dev", "release": "ESP32", "chip": "ESP32"},
+            {"id": "other", "release": "ESP32", "chip": "ESP32"},
+            {"id": "esp32c3dev", "release": "ESP32-C3", "chip": "ESP32-C3"},
+        ])
+
+    async def test_new_device_from_nothing_to_usb_file(self):
+        self.assertIn("Wi-Fi", await self.post(f"build/{await self.post('save', device())}", status=400))
+        await self.post("wifi", WIFI)
+        new = (await self.state())["devices"][0]["id"]
+        await self.post(f"build/{new}")
+        self.assertEqual((await self.finished(new))["state"], "done")
+        manifest = await (await self.client.get(f"/firmware/files/{new}/manifest.json")).json()
+        self.assertEqual(manifest["builds"][0]["chipFamily"], "ESP32")
+        factory = await (await self.client.get(f"/firmware/files/{new}/factory.bin")).read()
+        self.assertEqual(factory[0x1000:0x1004], b"BOOT")
+        self.assertEqual(factory[0x10000], 0xE9)
+        for value in WIFI.values():
+            self.assertIn(value.encode() + b"\0", factory)
+        # Downloaded build scripts must not see Home Assistant's token.
+        self.assertIn("token: None", await (await self.client.get(f"/firmware/log/{new}")).text())
+
+    async def test_passwords_are_never_shown_and_are_kept(self):
+        await self.post("wifi", WIFI)
+        await self.post("wifi", {"ssid": WIFI["ssid"], "password": ""})
+        one = await self.post("save", device(ap_password="hotspot-pw", wifi={"ssid": "Other", "password": "other-password"}))
+        await self.post(f"save/{one}", device(wifi={"ssid": "Other", "password": ""}))
+        shown = json.dumps(await self.state())
+        saved = (firmware.DATA / "firmware.json").read_text()
+        for secret in ("pass\\\\word", "hotspot-pw", "other-password"):
+            self.assertNotIn(secret, shown)
+            self.assertIn(secret, saved)
+        self.assertEqual((firmware.DATA / "firmware.json").stat().st_mode & 0o777, 0o600)
+
+    async def test_refuses_what_would_break_out_of_the_build_files(self):
+        for changes in (
+            {"board": "esp32dev]\n[env:x"}, {"name": "a\nb"}, {"name": ""}, {"name": "x" * 33},
+            {"usermods": "x\n!id\n;"}, {"defines": "A=$(id)"}, {"defines": "A=\"b\""},
+            {"defines": "CLIENT_SSID=1"}, {"hostname": "a.b"}, {"button": "99"}, {"button": "x"},
+            {"ap_password": "short"}, {"milliamps": 100},
+            {"outputs": [{"type": "nope", "pins": "1", "count": 1}]},
+            {"outputs": [{"type": "APA102", "pins": "1", "count": 1}]},
+            {"outputs": [{"type": "WS2812_RGB", "pins": "1", "count": 0}]},
+            {"outputs": [{"type": "WS2812_RGB", "pins": "1", "count": 1}] * 2},
+            {"outputs": ["x"]},
+        ):
+            with self.subTest(changes):
+                self.assertTrue(await self.post("save", device(**changes), status=400))
+        self.assertEqual((await self.state())["devices"], [])
+        response = await self.client.post("/firmware/wifi", data="{}")
+        self.assertEqual(response.status, 415)
+        self.assertEqual((await self.client.get("/firmware/files/../factory.bin")).status, 404)
+
+    async def test_parameters(self):
+        clean = firmware.clean_device(device(
+            hostname="Desk-1", milliamps="3000", button="-1", relay=12, usermods="Temperature, multi_relay",
+            defines="-D WLED_DISABLE_ALEXA\nA=4", ap_password="12345678",
+            outputs=[{"type": "WS2812_RGB", "pins": "16", "count": "60"}, {"type": "APA102", "pins": "1, 2", "count": 5}],
+        ), {})
+        header = firmware.my_config(clean, WIFI)
+        for line in (
+            "LED_TYPES TYPE_WS2812_RGB,TYPE_APA102", "DATA_PINS 16,1,2", "PIXEL_COUNTS 60,5", "BTNPIN -1",
+            "RLYPIN 12", 'MDNS_NAME "desk-1"', "ABL_MILLIAMPS_DEFAULT 3000", 'WLED_AP_PASS "12345678"',
+            'WLED_AP_SSID "Desk"',
+        ):
+            self.assertIn(f"#define {line}\n", header)
+        self.assertNotIn("IRPIN", header)
+        self.assertEqual(firmware.override_ini(clean), (
+            "[env:better_esp32dev]\nextends = env:esp32dev\n"
+            "build_flags = ${env:esp32dev.build_flags}\n  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
+            "custom_usermods = ${env:esp32dev.custom_usermods} Temperature multi_relay\n"
+        ))
+
+    async def add_existing(self, **changes):
+        await self.post("wifi", WIFI)
+        [controller] = (await self.state())["controllers"]
+        self.assertEqual(controller["version"], "16.0.0")
+        return await self.post("save", device(mac=controller["mac"], **changes))
+
+    async def test_update_over_the_network(self):
+        one = await self.add_existing()
+        state = await self.state()
+        self.assertTrue(state["devices"][0]["update"])
+        self.assertEqual(state["controllers"], [])
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        await self.post(f"update/{one}")
+        job = await self.finished(one)
+        self.assertEqual((job["state"], job["step"]), ("done", "Running WLED 16.1.0"))
+        _, headers, body = next(r for r in self.wled.requests if r[0] == "POST /update")
+        self.assertIn("Content-Length", headers)
+        self.assertIn((firmware.DATA / f"cache/images/{one}/firmware.bin").read_bytes(), body)
+        self.assertFalse((await self.state())["devices"][0]["update"])
+
+    async def test_wrong_chip_is_never_sent(self):
+        one = await self.add_existing(board="esp32c3dev")
+        await self.post(f"update/{one}")
+        job = await self.finished(one)
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("ESP32-C3", job["step"])
+        self.assertFalse(any(r[0] == "POST /update" for r in self.wled.requests))
+
+    async def test_locked_controller(self):
+        self.wled.update_locked = True
+        one = await self.add_existing()
+        await self.post(f"update/{one}")
+        self.assertIn("unlock", (await self.finished(one))["step"])
+        self.assertFalse(any(r[0] == "POST /update" for r in self.wled.requests))
+
+    async def test_failed_build_and_cancel(self):
+        await self.post("wifi", WIFI)
+        broken = await self.post("save", device(name="A", defines="BROKEN"))
+        slow = await self.post("save", device(name="B", defines="SLOW"))
+        for one in (broken, slow):
+            await self.post(f"build/{one}")
+        self.assertIn("already", await self.post(f"build/{slow}", status=400))
+        self.assertEqual((await self.finished(broken))["state"], "failed")
+        self.assertIn("error: broken", await (await self.client.get(f"/firmware/log/{broken}")).text())
+        await asyncio.sleep(0.3)
+        await self.post(f"cancel/{slow}")
+        self.assertEqual((await self.finished(slow))["state"], "cancelled")
+        # The queue goes on afterwards.
+        await self.post(f"save/{slow}", device(name="B"))
+        await self.post(f"build/{slow}")
+        self.assertEqual((await self.finished(slow))["state"], "done")
+
+    async def test_device_installed_over_usb_is_recognized_by_name(self):
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device())
+        self.assertIsNone((await self.state())["devices"][0]["controller"])
+        await self.post(f"build/{one}")
+        await self.finished(one)
+        self.assertEqual((await self.state())["devices"][0]["controller"]["version"], "16.0.0")
+
+    async def test_delete(self):
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device())
+        await self.post(f"build/{one}")
+        await self.finished(one)
+        await self.post(f"delete/{one}")
+        self.assertEqual((await self.state())["devices"], [])
+        self.assertFalse((firmware.DATA / "cache/images" / one).exists())
+
+
+REAL_SLEEP = asyncio.sleep
+
+
+async def quick_sleep(seconds):
+    await REAL_SLEEP(min(seconds, 0.05))
+
+
+if __name__ == "__main__":
+    unittest.main()

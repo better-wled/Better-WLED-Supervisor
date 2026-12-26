@@ -2,6 +2,7 @@
 
 /                 the dropdown, with the selected controller below it
 /devices          the controllers, as JSON
+/firmware/        building and installing firmware (firmware.py)
 /d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/,
                   and everything else (JSON API, settings, WebSocket) from the controller
 """
@@ -21,6 +22,8 @@ from urllib.parse import parse_qs, quote
 import aiohttp
 from aiohttp import WSMsgType, web
 from yarl import URL
+
+import firmware
 
 log = logging.getLogger("better_wled")
 
@@ -335,6 +338,7 @@ def create_app() -> web.Application:
     app.cleanup_ctx.append(sessions)
     app.router.add_get("/", show_index)
     app.router.add_get("/devices", list_devices)
+    firmware.setup(app, refresh_devices)
     app.router.add_route("*", "/d/{id}/{path:.*}", handle_device)
     return app
 

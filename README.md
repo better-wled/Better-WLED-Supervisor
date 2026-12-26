@@ -1,7 +1,7 @@
 # Better WLED
 
-A Home Assistant app that shows one WLED interface for all your controllers. Pick a controller from
-the dropdown; the rest is WLED as you know it.
+A Home Assistant app that shows one WLED interface for all your controllers, and builds and updates
+their firmware. Pick a controller from the dropdown; the rest is WLED as you know it.
 
 ## Install
 
@@ -24,13 +24,34 @@ Home Assistant builds the app on your device, so the first install can take a fe
 Controllers in Home Assistant's WLED integration appear by themselves. Add others under the app's
 Configuration tab.
 
+## Firmware
+
+The **Firmware** button builds WLED on your own Home Assistant machine:
+
+- **New device:** enter your Wi-Fi once, add a device, choose its board and LEDs, and build. Then plug
+  it into your computer and choose **Install over USB**. It connects to your Wi-Fi by itself.
+- **Updates:** when WLED releases a new version, the app offers it. **Update** builds it with your
+  settings and sends it to the controller over the network. Controllers you already have can be added
+  too.
+- **Your settings:** LED outputs, pins, current limit, names, hotspot password, usermods and any other
+  WLED build option. A controller that is already set up keeps its own settings when it is updated.
+
+What you need:
+
+- About 5 GB of free space. The compilers are downloaded on the first build.
+- For USB: Chrome or Edge on a computer, and Home Assistant opened with https. Otherwise, download the
+  file from the app and install it with [web.esphome.io](https://web.esphome.io).
+
+Your Wi-Fi details stay on your Home Assistant machine. They are part of the app's backups, and of
+the firmware files it builds, so do not share those files.
+
 ## How it works
 
 - `better_wled/ui/<version>/` holds WLED's own pages, exactly as that firmware release serves them.
   The app uses the copy that matches a controller's firmware. If there is none, it shows the pages
   stored on the controller.
 - Settings, lights and live updates go to the selected controller through its existing API.
-- The firmware update page always comes from the controller.
+- WLED's own update page always comes from the controller.
 - Only Home Assistant can connect to the app, so it uses Home Assistant's login. Controllers
   themselves can still be reached by anyone on your network, as before.
 - Presets and palettes are cached separately for each controller. Interface preferences, such as
@@ -50,6 +71,10 @@ python tests/test_app.py
 ```
 
 ```bash
+python tests/test_firmware.py
+```
+
+```bash
 python scripts/build_ui.py v16.1.0
 ```
 
@@ -59,6 +84,8 @@ The last command needs Node.js 20 or later.
 
 Better WLED is licensed under the [EUPL 1.2 or later](LICENSE), the same licence as WLED. The pages in
 `better_wled/ui` are part of [WLED](https://github.com/wled/WLED), copyright Christian Schwinne and
-WLED contributors ([licence](better_wled/ui/LICENSE)).
+WLED contributors ([licence](better_wled/ui/LICENSE)). `better_wled/usb` is
+[ESP Web Tools](https://github.com/esphome/esp-web-tools) 10.5.2, under the
+[Apache License 2.0](better_wled/usb/LICENSE).
 
 This is an independent project, not made or supported by the WLED team.
