@@ -21,6 +21,7 @@
     .better-overlay { position: fixed; inset: 0; z-index: 10001; /* above WLED's own pop-up */ display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
     .better-dialog { box-sizing: border-box; max-width: 500px; max-height: calc(100% - 40px); margin: 20px; padding: 25px; overflow: auto; border-radius: 10px; background: var(--c-1, #111); color: var(--c-f, #fff); box-shadow: 0 4px 6px rgba(0,0,0,.3); }
     .better-dialog h2 { margin-top: 0; }
+    .better-dialog [hidden] { display: none !important; }
     .better-dialog label { display: block; margin: 12px 0; text-align: left; }
     .better-dialog input:not([type=checkbox]) { box-sizing: border-box; width: 100%; margin: 4px 0 0; padding: 10px; font: inherit; text-align: left; color: inherit; background: var(--c-3, #333); border: 1px solid var(--c-5, #555); border-radius: 10px; }
     .better-dialog [role=alert] { color: #f00; }
@@ -74,7 +75,7 @@
   async function api(path, body) {
     const response = await fetch(`${root}/firmware/${path}`, body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const answer = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(answer.error || "Better WLED did not answer. Try again.");
+    if (!response.ok) throw Object.assign(new Error(answer.error || "Better WLED did not answer. Try again."), { pin: answer.pin });
     return answer;
   }
 
@@ -101,26 +102,29 @@
       text("Enter your WiFi, so that it is built in and the controller reconnects by itself even after a reset."),
       make("label", {}, "Network name", ssid), make("label", {}, "Password", password),
     ] : [];
-    const start = async (backupOnly, keep = false) => {
+    const pin = make("input", { type: "password", inputMode: "numeric", maxLength: 4, autocomplete: "off" });
+    const pinRow = make("label", { hidden: true }, "PIN of this controller", pin);
+    const start = async (keep = false) => {
       alert.textContent = "";
       buttons.forEach((b) => { b.disabled = true; });
       try {
-        const body = backupOnly ? {} : { keep, ...(info.wifi_needed && { wifi: { ssid: ssid.value, password: password.value } }) };
-        const { id: job } = await api(`${backupOnly ? "backup" : "upgrade"}/${info.mac}`, body);
+        const body = { keep, pin: pin.value, ...(info.wifi_needed && { wifi: { ssid: ssid.value, password: password.value } }) };
+        const { id: job } = await api(`upgrade/${info.mac}`, body);
         overlay.remove();
         shown = false;
         progress(info, job);
       } catch (error) {
         alert.textContent = error.message;
+        if (error.pin) { pinRow.hidden = false; pin.value = ""; }
         buttons.forEach((b) => { b.disabled = false; });
+        if (error.pin) pin.focus();
       }
     };
     const buttons = [
       info.board
-        ? button(install ? "Back up and install" : both ? "Back up and update both" : "Back up and update", () => start(false, info.kind === "better"))
+        ? button(install ? "Install" : both ? "Update both" : "Update", () => start(info.kind === "better"))
         : button("Choose the board", () => { location.href = `${root}/firmware/#new=${info.mac}`; }),
-      ...(info.board && both ? [button("Update only Better WLED", () => start(false, true))] : []),
-      button("Only back up", () => start(true)),
+      ...(info.board && both ? [button("Update only Better WLED", () => start(true))] : []),
       button("Not now", async () => {
         overlay.remove();
         shown = false;
@@ -135,8 +139,9 @@
         ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over WiFi.`
         : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over WiFi.`),
       ...(both ? [text(`Better WLED ${info.better} is also available; the controller has ${now}. A new WLED version always comes with it, or you can update only Better WLED and stay on WLED ${info.version}.`)] : []),
-      text("Your settings and presets stay as they are. A backup is saved first, so you can go back."),
+      text("Your settings and presets are copied to Home Assistant first, and stay as they are."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
+      pinRow,
       make("label", {}, never, " Don't ask again for this controller"),
       ...(info.failed ? [text(`Last time: ${info.failed}`)] : []),
       alert, make("div", { className: "better-buttons" }, ...buttons),

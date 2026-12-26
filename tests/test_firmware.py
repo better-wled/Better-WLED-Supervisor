@@ -90,7 +90,7 @@ better = re.search(r'root\\["better"\\] = "(.*)";', pathlib.Path("wled00/json.cp
 built = f"BUILT {pathlib.Path('tag').read_text().strip()[1:]} BETTER {better}".encode()
 (out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + built + b"\\0" + b"".join(s + b"\\0" for s in strings) + keys)
 (out / "bootloader.bin").write_bytes(b"BOOT")
-(out / "idedata.json").write_text(json.dumps({"extra": {"flash_images": [{"offset": "0x1000", "path": str(out / "bootloader.bin")}]}}))
+(out / "better_flash.json").write_text(json.dumps({"flash_images": [{"offset": "0x1000", "path": str(out / "bootloader.bin")}]}))
 """
 WIFI = {"ssid": 'My "Wi-Fi" é', "password": "pass\\word?!"}
 
@@ -234,7 +234,7 @@ class FirmwareTest(Base):
         data = await (await self.client.get(f"/firmware/backups/{backup['id']}.zip")).read()
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             self.assertEqual(set(archive.namelist()), {
-                "backup.json", "files/cfg.json", "files/presets.json", "firmware.bin"})
+                "backup.json", "files/cfg.json", "files/presets.json"})
         saved = dict(self.wled.files)
         self.wled.files = {"cfg.json": b"{}", "presets.json": b"{}"}
         self.wled.info["uptime"] = 500
@@ -359,15 +359,59 @@ class FirmwareTest(Base):
         del self.wled.files["cfg.json"]
         self.wled.locked, self.wled.pin = True, "1234"
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
-        await self.post(f"update/{one}")
-        self.assertIn("settings", (await self.finished(one))["step"])
+        with unittest.mock.patch.object(self.client.app["firmware"], "unlock"):
+            await self.post(f"update/{one}")
+            self.assertIn("settings", (await self.finished(one))["step"])
         self.assertFalse(any(r[0] == "POST /update" for r in self.wled.requests))
+
+    async def test_pin(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        app = self.client.app["firmware"]
+        self.trust_known(app)
+        one = await self.add_existing()
+        self.wled.pin = "1234"  # open for the moment, but not anymore when the firmware is ready
+        self.assertIn("protected with a PIN", await self.post(f"update/{one}", status=400))
+        self.wled.locked = True
+        response = await self.client.post(f"/firmware/update/{one}", json={"pin": "9999"})
+        self.assertEqual((response.status, (await response.json())["pin"]), (400, True))
+        self.assertIn("four digits", await self.post(f"update/{one}", {"pin": "12"}, status=400))
+        build = app.build
+        async def slow(*args):
+            await build(*args)
+            self.wled.locked = True  # 15 minutes have passed
+        with unittest.mock.patch.object(app, "build", slow):
+            await self.post(f"update/{one}", {"pin": "1234"})
+            self.assertEqual((await self.finished(one))["state"], "done")
+        self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
+        self.assertIn("Done: Done. Running", await (await self.client.get(f"/firmware/log/{one}")).text())
+        # Known from now on, also to go back.
+        self.wled.locked, self.wled.info["uptime"] = True, 500
+        [backup] = (await self.state())["backups"]
+        await self.post(f"restore/{backup['id']}")
+        self.assertEqual((await self.finished(one))["step"], "Restored. Running WLED 16.0.0")
+        self.wled.pin, self.wled.locked = "5678", True
+        self.assertIn("no longer right", await self.post(f"backup/{self.wled.info['mac']}", status=400))
+        # Entered in WLED's own page.
+        [listed] = await (await self.client.get("/devices")).json()
+        self.wled.info["ver"] = "16.1.0"
+        await self.client.post(f"/d/{listed['id']}/settings/time", data={"PIN": "5678"}, allow_redirects=False)
+        self.assertEqual(app.data["pins"], {self.wled.info["mac"]: "5678"})
+
+    async def test_no_way_back_without_the_download(self):
+        mac = (await self.offer())["mac"]
+        await self.post(f"backup/{mac}")
+        self.assertEqual((await self.finished(mac))["state"], "done")
+        [backup] = (await self.state())["backups"]
+        with unittest.mock.patch.object(firmware, "DOWNLOADS", "http://127.0.0.1:1"):
+            await self.post(f"restore/{backup['id']}")
+            self.assertIn("nothing was changed", (await self.finished(mac))["step"])
+        self.assertFalse(any(r[0].startswith("POST /up") for r in self.wled.requests))
 
     async def test_backup_of_unofficial_firmware_says_so(self):
         self.wled.info["repo"] = "someone/WLED"
         mac = (await self.offer())["mac"]
         await self.post(f"backup/{mac}")
-        self.assertIn("not an official", (await self.finished(mac))["step"])
+        self.assertEqual((await self.finished(mac))["state"], "done")
         self.assertFalse((await self.state())["backups"][0]["firmware"])
 
     async def test_new_release_is_offered(self):
@@ -640,11 +684,11 @@ class FirmwareTest(Base):
                 await self.post(f"build/{one}")
                 return await self.finished(one)
         self.assertEqual((await build(lambda: 8000 * megabyte))["state"], "done")
-        self.assertEqual(used, [2, 1])  # half of the processor; the last step compiles nothing
+        self.assertEqual(used, [2])  # half of the processor
         self.assertEqual((await build(lambda: 577 * megabyte))["state"], "done")
-        self.assertEqual(used, [1, 1])
+        self.assertEqual(used, [1])
         self.assertEqual((await build(lambda: 8000 * megabyte, cores=1))["state"], "done")
-        self.assertEqual(used, [1, 1])
+        self.assertEqual(used, [1])
         job = await build(lambda: 400 * megabyte)
         self.assertEqual((job["state"], used), ("failed", []))
         self.assertIn("400 MB is free", job["step"])

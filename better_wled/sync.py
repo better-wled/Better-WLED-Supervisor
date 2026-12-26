@@ -223,9 +223,17 @@ class Sync:
         if not isinstance(settings.get("hw"), dict) or "led" not in settings["hw"]:
             raise ValueError("incomplete settings")
         files = {"cfg.json": shared_settings(settings)}
+        opened = await self.firmware.unlock(host, str((await self.firmware.info(host))["mac"]).lower())
+        try:
+            return await self.read_files(host, files)
+        finally:
+            if opened:  # or regular checks would leave it open for everyone
+                async with session.get(f"http://{host}/settings/lock"):
+                    pass
+
+    async def read_files(self, host: str, files: dict[str, bytes]) -> dict[str, bytes]:
+        session = self.app["http"]
         async with session.get(f"http://{host}/edit?func=list&path=/&list=/") as response:
-            if response.status == 401:
-                raise ValueError("it is locked with a PIN. Enter it in its Config, so that changes can be saved")
             response.raise_for_status()
             names = [entry["name"].lstrip("/") for entry in loads(await response.read())
                      if entry.get("type", "file") == "file"]

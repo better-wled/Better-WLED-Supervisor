@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0
+
+- Fixed: an update of a controller with a PIN failed at the end of a long build, because WLED locks itself
+  again after 15 minutes. The app now asks for the PIN once, saves it, and unlocks the controller when needed
+- Updates only copy the settings and presets, not the firmware. To go back to the regular WLED, the app
+  downloads that version when you restore
+- Builds skip a second pass and repeated downloads that were not needed
+- The build log ends with what happened, also when sending the firmware failed
+
 ## 1.7.3
 
 - The chip on the icon has proper arms and hands

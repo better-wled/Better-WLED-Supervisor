@@ -26,7 +26,7 @@ To install Better WLED on a controller you already have, open it and choose **In
 of controllers. The app also offers this by itself.
 
 Open a controller that runs the regular WLED or an older version, and the app offers to install the
-latest one. **Back up and install** saves a backup, builds the firmware and sends it over the network.
+latest one. **Install** copies the settings and presets, builds the firmware and sends it over the network.
 The controller keeps its settings and presets, so changes to WiFi or IP settings in this app only
 apply to new or erased devices.
 
@@ -55,8 +55,8 @@ it has one, no LED output, button or relay is active. Then it starts straight aw
   last time. Until then its lights stay off and it does not respond. After a power cut, this can happen
   while Home Assistant or your router is still starting.
 - **Home Assistant stops later:** the lights keep working, because a controller only asks when it starts.
-- **The controller has a PIN:** the app can only read its presets, and so save changes, after you entered the
-  PIN in its **Config**. The controller asks for it again after each restart.
+- **The controller has a PIN:** the app asks for it when it needs it, and saves it in Home Assistant.
+  To save changes it unlocks the controller for a moment, and locks it again.
 - **You replace a board:** install the same device's firmware on the new one, and it gets the old one's
   configuration.
 - **Stays on the controller:** WiFi and IP settings, so that a mistake cannot cut it off, and passwords,
@@ -90,8 +90,8 @@ cannot connect opens its own hotspot, as usual, where you can enter your WiFi de
 
 WLED's phone app shows the controller's own page too, so there you see the same small page.
 
-To go back to the regular WLED, use **Restore** on the backup from before the first install, if that
-backup includes the firmware. Otherwise install WLED over USB.
+To go back to the regular WLED, use **Restore** on the backup from before the first install, if it
+was an official version. The app downloads that version again. Otherwise install WLED over USB.
 
 ## Keys
 
@@ -134,8 +134,8 @@ If the controller refuses the update, unlock it in its own **Config > Security &
 Backups are listed below your devices: choose **+ New Device**, then **Back**. The last five of each
 controller are kept, and **Restore** puts one back.
 
-A controller cannot send its firmware, so the app downloads the same official version for the backup,
-or uses its own build. Other firmware cannot be included; then only settings and presets are saved.
+A backup has the settings and presets, not the firmware. When you restore one from the regular WLED, the app
+downloads that official version again.
 Passwords are not in a backup, because the controller does not hand them over.
 
 ## Extra controllers

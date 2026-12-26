@@ -94,8 +94,11 @@ class FakeWLED:
             if self.locked and request.query["p"] != "0":
                 return web.Response(status=401, text="alert('PIN incorrect.');")
             return web.Response(
-                text="function GetV(){var d=document;}//top.location", content_type="application/javascript"
+                text="function GetV(){var d=document;%s}//top.location" % ('d.Sf.PIN.value="0000";' if self.pin else ""), content_type="application/javascript"
             )
+        if path == "/settings/lock":
+            self.locked = bool(self.pin)
+            return self.message("Settings locked")
         if path.startswith("/settings") and request.method == "POST":
             if self.locked:
                 self.locked = body.decode() != f"PIN={self.pin}"
@@ -104,6 +107,10 @@ class FakeWLED:
             return self.message("Settings saved.", "RP")
         if path == "/reset":
             return self.message("Rebooting now...", "RP")
+        if path == "/update" and self.locked:
+            page = self.message("Please enter settings PIN code")
+            page.set_status(401)
+            return page
         if path == "/update" and self.update_locked:
             page = self.message("Access Denied<br>Please unlock OTA in security settings!")
             page.set_status(401)
@@ -141,6 +148,8 @@ class FakeWLED:
             if built := re.search(rb"BUILT ([\d.]+) BETTER ([\d.]+)", body):
                 self.info.update(ver=built[1].decode(), better=built[2].decode())
             return self.message("Update successful! Rebooting...", "RP")
+        if self.locked and (path == "/upload" or path == "/edit" and "func" in request.query):
+            return web.Response(status=401, text="Please unlock settings using PIN code!")
         if path == "/upload":
             name, content = re.search(
                 rb'filename="/?([^"%]+)".*?\r\n\r\n(.*)\r\n--', body, re.S
@@ -189,6 +198,8 @@ class FakeWLED:
         ))
 
     def update(self, change: dict) -> None:
+        if "pin" in change and self.pin:
+            self.locked = change["pin"] != self.pin
         self.state.update({key: change[key] for key in ("on", "bri") if key in change})
 
     async def live(self, request: web.Request) -> web.WebSocketResponse:

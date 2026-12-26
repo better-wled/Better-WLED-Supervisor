@@ -39,7 +39,7 @@
 	<div id="devices"></div>
 	<div class="sec">
 		<h3>Backups</h3>
-		<i>Settings, presets and firmware, saved before every update. The last five of each controller are kept. Passwords are not included.</i>
+		<i>Copies of settings and presets, saved before every update. The last five of each controller are kept. Passwords are not included.</i>
 		<div id="backups"></div>
 	</div>
 	<form id="wifi" class="sec" autocomplete="off">
@@ -123,6 +123,16 @@
 	</form>
 </dialog>
 
+<dialog id="pin-dialog" aria-labelledby="pin-title">
+	<h2 id="pin-title">Enter the PIN</h2>
+	<p id="pin-text" role="alert"></p>
+	<form id="pin-form" method="dialog">
+		<label>PIN: <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required></label>
+		<p><i>It is saved in Home Assistant, because WLED locks itself again after 15 minutes.</i></p>
+		<button type="submit">Continue</button><button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+	</form>
+</dialog>
+
 <dialog id="usb" aria-labelledby="usb-title">
 	<h2 id="usb-title">Install over USB</h2>
 	<p>Plug the device into this computer. For a device with other firmware on it, choose to erase it when asked. Erasing also deletes WLED settings and presets.</p>
@@ -144,7 +154,7 @@ async function send(action, id, body = {}) {
     response = await fetch(id ? `${action}/${id}` : action, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch { throw new Error("No answer from Better WLED. Check that the app is running."); }
   const answer = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(answer.error || `Something went wrong (${response.status}).`);
+  if (!response.ok) throw Object.assign(new Error(answer.error || `Something went wrong (${response.status}).`), { pin: answer.pin });
   return answer;
 }
 
@@ -205,7 +215,15 @@ function poll() {
 
 async function act(button, action, id, body) {
   button.disabled = true;
-  try { await send(action, id, body); } catch (error) { await load(); showToast(error.message, true); return; }
+  try { await send(action, id, body); } catch (error) {
+    await load();
+    if (!error.pin) return showToast(error.message, true);
+    $("pin-text").textContent = error.message;
+    $("pin-form").reset();
+    $("pin-form").onsubmit = () => act(button, action, id, { ...body, pin: $("pin-form").pin.value });
+    $("pin-dialog").showModal();
+    return;
+  }
   await load();
 }
 
@@ -245,6 +263,7 @@ function row(device, job, open) {
     else if (controller) buttons.push(button("Install again", "update"));
     if (image?.current) buttons.push(button("Install over USB", () => usb(device)));
     else if (!controller) buttons.push(button("Build firmware", "build"));
+    if (controller) { const save = button("Save a copy", () => act(save, "backup", controller.mac)); buttons.push(save); }
     buttons.push(button("Edit", () => openEdit(device)));
   }
   const parts = [el("h3", { textContent: device.name }), el("p", { textContent: `${board}. ${status}` })];

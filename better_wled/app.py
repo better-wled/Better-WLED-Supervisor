@@ -253,6 +253,7 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
                 if form.keys() == {"PIN"}:
                     # WLED answers a PIN with its own copy of the page; load ours instead.
                     await proxy(request, device, path, base)
+                    await app["firmware"].remember_pin(device.host, form["PIN"][0])
                     raise web.HTTPSeeOther(f"{base}/{path}")
             elif path == "" and device.ours:
                 return problem(

@@ -89,6 +89,10 @@ class LowMemory(Failed):
     pass
 
 
+class PinNeeded(Failed, Invalid):
+    """The controller's settings are locked, and its PIN is not known here or wrong."""
+
+
 def c_string(value: str) -> str:
     """Quote as a C string; octal escapes keep quotes, backslashes and UTF-8 intact."""
     return '"' + "".join(
@@ -378,7 +382,7 @@ class Firmware:
         self.file = DATA / "firmware.json"
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
-                     "keys": [], "extra_key": "", "address": "", "detected": ""}
+                     "keys": [], "extra_key": "", "pins": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
@@ -466,6 +470,55 @@ class Firmware:
         ) as response:
             response.raise_for_status()
             return sync.loads(await response.read())
+
+    async def pin_state(self, host: str) -> str:
+        """Whether a controller has a settings PIN: "none", "locked" or "open"."""
+        async with self.app["http"].get(f"http://{host}/settings/s.js?p=6") as response:
+            if response.status == 401:
+                return "locked"
+            return "open" if re.search(r"\.PIN\.value=[\"']0", await response.text(errors="replace")) else "none"
+
+    async def unlock(self, host: str, mac: str, pin: str = "") -> bool:
+        """Make sure that a controller's settings are open. WLED locks them again after 15 minutes.
+
+        True if they were locked before.
+        """
+        if pin and not re.fullmatch(r"\d{4}", pin):
+            raise PinNeeded("The PIN has four digits.")
+        saved = self.data["pins"].get(mac, "")
+        state = await self.pin_state(host)
+        if state == "none" or state == "open" and saved and not pin:
+            return False
+        for attempt in range(2):
+            if not (pin or saved):
+                break
+            async with self.app["http"].post(f"http://{host}/json/state", json={"pin": pin or saved}) as response:
+                await response.read()
+            if await self.pin_state(host) != "locked":
+                if pin and pin != saved:
+                    self.data["pins"][mac] = pin
+                    self.save()
+                return state == "locked"
+            if not attempt:
+                await asyncio.sleep(3.5)  # after a wrong PIN, WLED refuses even the right one for 3 seconds
+        raise PinNeeded("The controller did not accept this PIN." if pin else
+                        "The controller's saved PIN is no longer right. Enter the new one." if saved else
+                        "This controller is protected with a PIN.")
+
+    async def remember_pin(self, host: str, pin: str) -> None:
+        """Someone entered the PIN in WLED's own page."""
+        if re.fullmatch(r"\d{4}", pin) and await self.pin_state(host) == "open":
+            self.data["pins"][str((await self.info(host))["mac"]).lower()] = pin
+            self.save()
+
+    async def unlock_for(self, mac: str, pin: object) -> None:
+        """Before a job starts, while someone is there to enter the PIN."""
+        controller = next((c for c in await self.controllers() if mac and c["mac"] == mac), None)
+        if controller:  # otherwise the job says that it is not responding
+            try:
+                await self.unlock(controller["host"], mac, str(pin or ""))
+            except NETWORK_ERRORS as err:
+                raise Invalid("The controller is not responding. Try again.") from err
 
     def link(self, controllers: list[dict]) -> None:
         """Recognize a device installed over USB by its name once it is on the network."""
@@ -694,6 +747,7 @@ class Firmware:
                 log.warning("%s: %s", job.name, job.step, exc_info=None if isinstance(err, Failed) else err)
             else:
                 job.state = "done"
+            job.log.append(f"{job.state.capitalize()}: {job.step}")
             await asyncio.to_thread(self.note, job)
 
     async def run(self, job: Job) -> None:
@@ -746,6 +800,12 @@ class Firmware:
             "PLATFORMIO_EXTRA_SCRIPTS": f"post:{HERE / 'lean.py'}",
             "NO_COLOR": "1",
         }
+        if args[0] == "pio":  # WLED's build would install and pack the pages again; prepare_pages did
+            skip = self.cache / "skip"
+            skip.mkdir(exist_ok=True)
+            (skip / "npm").write_text("#!/bin/sh\nexit 0\n")
+            (skip / "npm").chmod(0o755)
+            environment["PATH"] = f"{skip}:{environment['PATH']}"
         process = await asyncio.create_subprocess_exec(
             "sh", "-c", GIVE_WAY, "sh", *args, cwd=cwd, env=environment, start_new_session=True, limit=2**20,
             stdin=asyncio.subprocess.DEVNULL,
@@ -845,7 +905,6 @@ class Firmware:
         environment = f"better_{device['board']}"
         await self.compile(job, environment, source, device["board"])
         job.step = "Preparing the files"
-        await self.command(job, "pio", "run", "-e", environment, "-t", "idedata", cwd=source, board=device["board"])
         await asyncio.to_thread(
             self.collect, job.device, source / ".pio/build" / device["board"] / environment, tag, wifi, fingerprint, keys
         )
@@ -883,7 +942,7 @@ class Firmware:
                 raise Failed("The Wi-Fi details did not end up in the firmware.")
         if any(trust.der(key) not in firmware for key in keys):
             raise Failed("The trusted keys did not end up in the firmware.")
-        extra = json.loads((built / "idedata.json").read_text()).get("extra", {})
+        extra = json.loads((built / "better_flash.json").read_text())  # from lean.py
         parts = [(int(part["offset"], 0), pathlib.Path(part["path"]).read_bytes())
                  for part in extra.get("flash_images", [])]
         chip = CHIPS.get(firmware[12]) if parts else "ESP8266"
@@ -940,6 +999,7 @@ class Firmware:
 
     async def check_accepts(self, host: str, chip: str | None) -> dict:
         info = await self.info(host)
+        await self.unlock(host, str(info["mac"]).lower())
         if chip and (actual := chip_name(info)) != chip:
             raise Failed(f"This firmware is for {chip}, but the controller is {actual}.")
         async with self.app["http"].get(f"http://{host}/update") as response:
@@ -1010,10 +1070,11 @@ class Firmware:
     # --- Backups -------------------------------------------------------------------------------
 
     async def backup(self, job: Job, controller: dict) -> None:
-        """Save the controller's files. It cannot send its firmware, so get the same one elsewhere."""
+        """Save the controller's configuration. An official firmware can be downloaded when going back."""
         host = controller["host"]
-        job.step = "Backing up settings and presets"
+        job.step = "Saving settings and presets"
         info = await self.info(host)
+        await self.unlock(host, controller["mac"])
         session = self.app["http"]
         files = {}
         async with session.get(f"http://{host}/cfg.json", params={"download": ""}) as response:
@@ -1022,7 +1083,7 @@ class Firmware:
         # Old versions know "list", newer ones "func".
         async with session.get(f"http://{host}/edit?func=list&path=/&list=/") as response:
             if response.status == 401:
-                raise Failed("The controller is locked with a PIN. Enter it in its Config first.")
+                raise PinNeeded("This controller is protected with a PIN.")
             response.raise_for_status()
             names = [entry["name"].lstrip("/") for entry in sync.loads(await response.read())
                      if entry.get("type", "file") == "file"]
@@ -1040,13 +1101,14 @@ class Firmware:
             raise Failed(f"The controller's settings file is damaged ({err}), so nothing was changed. Save any page "
                          "in its Config, which writes the file again, then try once more.") from None
 
-        job.step = "Backing up the firmware"
-        firmware = await self.current_firmware(job.device, controller, info)
         now = datetime.datetime.now(datetime.UTC)
         about = {
             "mac": controller["mac"], "name": controller["name"], "version": controller["version"],
             "release": controller["release"], "chip": chip_name(info),
-            "created": now.isoformat(timespec="seconds"), "firmware": firmware is not None,
+            "created": now.isoformat(timespec="seconds"), "firmware": bool(
+                str(info.get("repo", WLED_REPO)).lower() == WLED_REPO.lower()
+                and TAG.fullmatch(f"v{controller['version']}") and re.fullmatch(r"[\w.-]+", controller["release"])
+            ),
         }
 
         def write() -> None:
@@ -1058,17 +1120,12 @@ class Firmware:
                 archive.writestr("backup.json", json.dumps(about, indent=1))
                 for name, content in files.items():
                     archive.writestr(f"files/{name}", content)
-                if firmware:
-                    archive.writestr("firmware.bin", firmware)
             temporary.replace(target)
             for old in sorted(folder.glob(f"{controller['mac']}-*.zip"))[:-KEEP_BACKUPS]:
                 old.unlink()
 
         await asyncio.to_thread(write)
-        job.step = "Backup saved" if firmware else (
-            "Backup of settings and presets saved. This firmware is not an official one, "
-            "so it could not be included"
-        )
+        job.step = "Settings and presets saved"
 
     async def write_settings(self, host: str, info: dict) -> None:
         """WLED has no settings file until something is saved, and runs on what its firmware contains.
@@ -1090,32 +1147,19 @@ class Firmware:
                 if response.status == 200:
                     return
 
-    async def current_firmware(self, key: str, controller: dict, info: dict) -> bytes | None:
-        version, release = controller["version"], controller["release"]
-        if controller["ours"]:
-            image = self.image(key)
-            if image and image["version"] == version:
-                return (self.cache / "images" / key / "firmware.bin").read_bytes()
-            return None
-        if str(info.get("repo", WLED_REPO)).lower() != WLED_REPO.lower() or not (
-            TAG.fullmatch(f"v{version}") and re.fullmatch(r"[\w.-]+", release)
-        ):
-            return None
+    async def official_firmware(self, about: dict) -> bytes:
+        name = f"v{about['version']}/WLED_{about['version']}_{about['release']}.bin"
         try:
             async with self.app["ws"].get(
-                f"{DOWNLOADS}/{WLED_REPO}/releases/download/v{version}/WLED_{version}_{release}.bin",
-                timeout=aiohttp.ClientTimeout(total=120),
+                f"{DOWNLOADS}/{WLED_REPO}/releases/download/{name}", timeout=aiohttp.ClientTimeout(total=120)
             ) as response:
-                if response.status != 200:
-                    return None
+                response.raise_for_status()
                 firmware = await response.read()
         except (aiohttp.ClientError, TimeoutError) as err:
-            log.warning("Could not download WLED %s for the backup: %r", version, err)
-            return None
-        fits = firmware[:1] == b"\xe9" and (
-            chip_name(info) == "ESP8266" or CHIPS.get(firmware[12]) == chip_name(info)
-        )
-        return firmware if fits else None
+            raise Failed(f"WLED {about['version']} could not be downloaded ({err or 'timed out'}), so nothing was changed.") from None
+        if firmware[:1] != b"\xe9" or about["chip"] != "ESP8266" and CHIPS.get(firmware[12]) != about["chip"]:
+            raise Failed(f"The downloaded WLED {about['version']} is not for {about['chip']}, so nothing was changed.")
+        return firmware
 
     def list_backups(self) -> list[dict]:
         found = []
@@ -1136,10 +1180,13 @@ class Firmware:
     async def restore(self, job: Job) -> None:
         with zipfile.ZipFile(self.backup_path(job.backup)) as archive:
             about = json.loads(archive.read("backup.json"))
-            firmware = archive.read("firmware.bin") if about["firmware"] else None
+            firmware = archive.read("firmware.bin") if "firmware.bin" in archive.namelist() else None
             files = {name.removeprefix("files/"): archive.read(name)
                      for name in archive.namelist() if name.startswith("files/")}
         host = (await self.find(job, about["mac"]))["host"]
+        if about["firmware"] and not firmware:
+            job.step = f"Downloading WLED {about['version']}"
+            firmware = await self.official_firmware(about)
         device_id = self.key(about["mac"])
         if device_id in self.data["devices"] and "cfg.json" in files:
             # First here, or the controller would get the present configuration back when it restarts.
@@ -1159,6 +1206,7 @@ class Firmware:
             await self.send(job, host, firmware, about["chip"], about["version"])
         job.step = "Restoring settings and presets"
         before = await self.info(host)
+        await self.unlock(host, about["mac"])  # it locked itself when it restarted
         # The settings go last: WLED restarts by itself when it gets them.
         for name in sorted(files, key=lambda name: name == "cfg.json"):
             form = aiohttp.FormData(quote_fields=False)  # WLED does not decode file names
@@ -1360,6 +1408,8 @@ async def change(request: web.Request) -> web.Response:
             firmware.set_extra_key(body)
         elif action in ("upgrade", "backup", "dismiss") and re.fullmatch(r"[0-9a-f]{12}", device_id or ""):
             mac = device_id
+            if action != "dismiss":
+                await firmware.unlock_for(mac, body.get("pin"))
             if action == "upgrade":
                 device_id = await firmware.upgrade(mac, body.get("wifi"), body.get("keep") is True)
             elif action == "backup":
@@ -1374,6 +1424,7 @@ async def change(request: web.Request) -> web.Response:
                 firmware.data["dismissed"][mac] = "never" if body.get("never") is True else time.time()
         elif action == "restore" and device_id:
             path = firmware.backup_path(device_id)
+            await firmware.unlock_for(path.stem[:12], body.get("pin"))
             backup_id, device_id = device_id, firmware.key(path.stem[:12])
             with zipfile.ZipFile(path) as archive:
                 name = json.loads(archive.read("backup.json"))["name"]
@@ -1408,11 +1459,15 @@ async def change(request: web.Request) -> web.Response:
             firmware.sync.store.delete(device_id)
             shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
         elif action in ("build", "update") and device_id:
+            if action == "update":
+                await firmware.unlock_for(devices[device_id]["mac"], body.get("pin"))
             firmware.queue(device_id, action, body.get("keep") is True)
         elif action == "check" and device_id is None:
             await firmware.check_release(force=True)
         else:
             raise web.HTTPNotFound
+    except PinNeeded as err:
+        return web.json_response({"error": str(err), "pin": True}, status=400)
     except (Invalid, trust.BadKey, AttributeError, json.JSONDecodeError) as err:
         message = str(err) if isinstance(err, (Invalid, trust.BadKey)) else "Unexpected request."
         return web.json_response({"error": message}, status=400)

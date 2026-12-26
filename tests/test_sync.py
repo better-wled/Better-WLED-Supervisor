@@ -225,6 +225,20 @@ class SyncTest(test_firmware.Base):
             await self.client.post(f"{base}/json/state", json={"on": True})
             changed.assert_not_called()
 
+    async def test_pin(self):
+        [controller] = await self.client.app["firmware"].controllers()
+        host = controller["host"]
+        self.wled.pin, self.wled.locked = "1234", True
+        with self.assertRaisesRegex(Exception, "protected with a PIN"):
+            await self.sync.read(host)
+        self.client.app["firmware"].data["pins"][self.wled.info["mac"]] = "1234"
+        self.assertIn("presets.json", await self.sync.read(host))
+        self.assertTrue(self.wled.locked)  # as it was found
+        self.wled.locked = False  # someone is changing settings
+        await self.sync.read(host)
+        self.assertFalse(self.wled.locked)
+        self.assertNotIn("1234", json.dumps(await self.state()))
+
     async def test_half_written_files_are_not_kept(self):
         self.ours(started="home")
         self.wled.files["presets.json"] = b'{"0":{},'
