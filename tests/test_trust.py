@@ -10,25 +10,38 @@ import unittest
 
 ROOT = pathlib.Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "better_wled"))
+import image  # noqa: E402
 import trust  # noqa: E402
 
 MAC = "aabbccddeeff"
 
 
-def compile_device(tmp: pathlib.Path, keys, device_id="one") -> pathlib.Path:
+def compile_device(tmp: pathlib.Path) -> pathlib.Path:
     """The code that goes into the firmware, as a program for this computer."""
     code, stubs = ROOT / "better_wled/trust", ROOT / "tests/stubs"
-    (tmp / "better_keys.h").write_text(trust.header([key.public_key() for key in keys]))
-    (tmp / "better_home.h").write_text(
-        f'#define BETTER_ID "{device_id}"\n#define BETTER_HOST "127.0.0.1"\n#define BETTER_PORT atoi(getenv("PORT"))\n')
     ecc = tmp / "src/dependencies/micro-ecc"
     shutil.copytree(code / "micro-ecc", ecc, dirs_exist_ok=True)
-    shutil.copy(code / "better_trust.h", tmp)
+    for header in ("better_trust.h", "better_settings.h"):
+        shutil.copy(code / header, tmp)
     subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", tmp / "ecc.o"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}",
-                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", stubs / "main.cpp", tmp / "ecc.o",
+                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", stubs / "main.cpp", tmp / "ecc.o",
                     "-o", tmp / "device"], check=True)
     return tmp / "device"
+
+
+def with_settings(program: pathlib.Path, keys, port=1) -> pathlib.Path:
+    """Put values into the finished program, as the app does with firmware."""
+    settings = image.block(
+        wifi={"ssid": "Home", "password": "x" * 64}, device={"name": "Desk", "hostname": "", "ap_password": ""},
+        device_id="one", home=("127.0.0.1", port),
+        keys=[(trust.der(key.public_key()), trust.key_id(key.public_key())) for key in keys])
+    content = program.read_bytes()
+    assert content.count(image.MARK) == 1 and len(settings) == image.LAYOUT.size
+    target = program.with_name(f"device-{port}")
+    target.write_bytes(content.replace(content[(at := content.index(image.MARK)):at + len(settings)], settings))
+    target.chmod(0o755)
+    return target
 
 
 @unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")
@@ -37,11 +50,11 @@ class DeviceTest(unittest.TestCase):
     def setUpClass(cls):
         cls.tmp = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         cls.own, cls.extra, cls.stranger = (trust.load_private(trust.create()) for _ in range(3))
-        compile_device(cls.tmp, [cls.own, cls.extra])
+        cls.program = with_settings(compile_device(cls.tmp), [cls.own, cls.extra])
 
     def setUp(self):
         # Leaks are only from the stand-in for the hash.
-        self.device = subprocess.Popen([self.tmp / "device"], stdin=subprocess.PIPE, text=True,
+        self.device = subprocess.Popen([self.program], stdin=subprocess.PIPE, text=True,
                                        stdout=subprocess.PIPE, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(self.tmp)})
 
     def tearDown(self):

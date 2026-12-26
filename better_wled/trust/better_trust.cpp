@@ -12,8 +12,7 @@
 
 #include "wled.h"
 #include "better_trust.h"
-#include "better_home.h"  // BETTER_ID: which device of the app this is
-#include "better_keys.h"  // BETTER_KEYS: public keys as DER; BETTER_KEY_IDS
+#include "better_settings.h"  // the trusted keys, and which device of the app this is
 
 #include "src/dependencies/micro-ecc/uECC.h"
 
@@ -25,9 +24,7 @@
 
 namespace {
 
-constexpr size_t DER_SIZE = 91;         // a fixed header of 27 bytes, then the point (x and y)
 constexpr size_t SIGNATURE_SIZE = 64;
-const uint8_t trustedKeys[][DER_SIZE] = BETTER_KEYS;
 
 char challenge[33] = "";                // empty: none is open
 
@@ -59,7 +56,10 @@ void hashEnd(uint8_t* digest) {
 #endif
 
 bool trusted(const uint8_t* digest) {
-  for (const auto& der : trustedKeys) {
+  uint8_t count, der[BETTER_KEY_SIZE];
+  BETTER_GET(&count, keyCount);
+  for (size_t i = 0; i < count && i < BETTER_MAX_KEYS; i++) {
+    BETTER_GET(der, keys[i]);
     if (uECC_verify(der + 27, digest, 32, signature, uECC_secp256r1())) return true;
   }
   return false;
@@ -132,10 +132,34 @@ const char* betterTrustCheck(AsyncWebServerRequest* request, size_t index, const
   return betterTrustData(request, index, data, len, isFinal);
 }
 
+String betterKeyIds(const char* quote) {
+  uint8_t count;
+  BETTER_GET(&count, keyCount);
+  String list;
+  for (size_t i = 0; i < count && i < BETTER_MAX_KEYS; i++) {
+    char id[sizeof(betterBlock.keyIds[0])];
+    BETTER_GET(id, keyIds[i]);
+    if (i) list += ",";
+    list += quote;
+    list += id;
+    list += quote;
+  }
+  return list;
+}
+
 void betterTrustInit(AsyncWebServer& server) {
   server.on("/better/trust", HTTP_GET, [](AsyncWebServerRequest* request) {
     betterRandom(challenge);
-    String answer = F("{\"keys\":[" BETTER_KEY_IDS "],\"device\":\"" BETTER_ID "\",\"home\":\"" BETTER_HOST "\",\"config\":\"");
+    char id[sizeof(betterBlock.id)], home[sizeof(betterBlock.home)];
+    BETTER_GET(id, id);
+    BETTER_GET(home, home);
+    String answer = F("{\"keys\":[");
+    answer += betterKeyIds("\"");
+    answer += F("],\"device\":\"");
+    answer += id;
+    answer += F("\",\"home\":\"");
+    answer += home;
+    answer += F("\",\"config\":\"");
     answer += betterSyncState();
     answer += F("\",\"revision\":\"");
     answer += betterSyncRevision();

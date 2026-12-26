@@ -1,0 +1,94 @@
+name: Build ready-made firmware
+
+# Builds the firmware of the latest WLED release for every board and publishes it as a release named
+# firmware-<WLED version>-<Better WLED version>. It contains nothing private: the app adds each device's
+# own values after downloading it.
+on:
+  push:
+    branches: [main]
+    paths: [better_wled/firmware.py, better_wled/trust/**, better_wled/pages.py, better_wled/rescue.htm, scripts/build_firmware.py, .github/workflows/firmware.yml]
+  schedule:
+    - cron: '50 3 * * *' # daily, for new WLED releases
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: firmware
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      name: ${{ steps.plan.outputs.name }}
+      boards: ${{ steps.plan.outputs.boards }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - run: pip install "aiohttp>=3.13,<4" "cryptography>=46,<51" "bcrypt>=5,<6"
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DATA_DIR: ${{ runner.temp }}/data
+        run: python scripts/build_firmware.py plan | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.boards != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(needs.plan.outputs.boards) }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - run: pip install "aiohttp>=3.13,<4" "cryptography>=46,<51" "bcrypt>=5,<6" platformio==6.1.17
+      - env:
+          DATA_DIR: ${{ runner.temp }}/data
+          TAG: ${{ needs.plan.outputs.tag }}
+          BOARD: ${{ matrix.board }}
+        run: python scripts/build_firmware.py build "$TAG" "$BOARD" out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.board }}
+          path: out/*.zip
+          retention-days: 1
+
+  publish:
+    needs: [plan, build]
+    # Also when a board failed: the app builds that one itself.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.boards != '[]' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish everything at once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.plan.outputs.name }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          cd out
+          ls *.zip
+          # The app looks for this file to see whether the firmware is ready.
+          printf '%s\n' *.zip | sed 's/\.zip$//' | jq -R . | jq -s . > boards.json
+          gh release delete "$NAME" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$NAME" *.zip boards.json --draft --latest=false --target "$GITHUB_SHA" \
+            --title "Firmware for WLED ${TAG#v}" \
+            --notes "Used by the Better WLED app, which adds your WiFi and keys in your own Home Assistant. Not meant to be installed by hand: without those, a controller accepts no updates."
+          gh release edit "$NAME" --draft=false

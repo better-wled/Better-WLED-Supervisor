@@ -10,6 +10,7 @@ void betterHashAdd(const void* data, size_t len);
 void betterHashEnd(uint8_t* digest);
 bool betterVerify(const uint8_t* digest, const char* signatureHex);
 void betterRandom(char* out);  // 32 hex digits
+String betterKeyIds(const char* quote);  // of the trusted keys, with commas between
 
 // better_sync.cpp: get the configuration from Home Assistant, before WLED uses any pin.
 void betterSync();

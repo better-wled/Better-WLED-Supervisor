@@ -19,9 +19,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import test_firmware  # noqa: E402
 from test_firmware import WIFI, device, quick_sleep  # noqa: E402
 import firmware  # noqa: E402
+import image  # noqa: E402
 import sync  # noqa: E402
 import trust  # noqa: E402
-from test_trust import compile_device  # noqa: E402
+from test_trust import compile_device, with_settings  # noqa: E402
 
 NETWORK = '"nw":{"ins":[{"ssid":"a\\"},{\\\\","ip":[10,0,0,5]}]},"ap":{"ssid":"x]"}'
 OLD = '{"rev":[1,0],' + NETWORK + ',"hw":{"led":{"nw":7,"ins":[]}},"eth":{"type":2}}'
@@ -35,7 +36,7 @@ class SyncTest(test_firmware.Base):
             raise unittest.SkipTest("needs a C++ compiler")
         cls.key, cls.stranger = (trust.load_private(trust.create()) for _ in range(2))
         folder = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
-        cls.program = compile_device(folder, [cls.key])
+        cls.program = compile_device(folder)
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -49,9 +50,8 @@ class SyncTest(test_firmware.Base):
     async def boot(self, port=None, flash=None, **env):
         flash = flash or self.flash
         process = await asyncio.create_subprocess_exec(
-            self.program, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(flash),
-                 "PORT": str(port or self.sync.listening), **env})
+            with_settings(self.program, [self.key], port or self.sync.listening), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(flash), **env})
         out, _ = await process.communicate(b"boot\n")
         self.assertEqual(process.returncode, 0)
         state, revision, took = out.decode().split()
@@ -288,12 +288,11 @@ class SyncTest(test_firmware.Base):
         self.assertEqual((await self.finished("one"))["state"], "done")
         first = self.sync.store.index("one")
         self.assertEqual(set(first["files"]), {"cfg.json", "presets.json"})
-        header = (firmware.DATA / "cache/source/wled00/better_home.h").read_text()
-        self.assertIn('BETTER_ID "one"', header)
-        self.assertIn('BETTER_HOST "192.0.2.10"', header)
+        built = image.LAYOUT.unpack_from(*self.settings_in("one"))
+        self.assertEqual((built[12].rstrip(b"\0"), built[13].rstrip(b"\0")), (b"one", b"192.0.2.10"))
         source = (firmware.DATA / "cache/source/wled00/wled.cpp").read_text()
         self.assertEqual(source.count("betterSync();"), 1)
-        self.assertLess(source.index("BETTER_DNS"), source.index("betterSync();"))
+        self.assertLess(source.index("betterDefaults();"), source.index("betterSync();"))
         self.assertEqual((firmware.DATA / "cache/source/wled00/cfg.cpp").read_text().count("false && fromFS"), 1)
         [backup] = (await self.state())["backups"]
         await asyncio.gather(*self.sync.timers.values())
@@ -341,7 +340,7 @@ class SyncTest(test_firmware.Base):
 
     async def test_name_that_is_not_text(self):
         self.assertEqual(sync.loads(b'{"name":"a\xff"}')["name"], "a\ufffd")
-        firmware.my_config(firmware.clean_device(device(name=sync.loads(b'"a\xff"')), {}), WIFI)
+        self.firmware.settings("one", firmware.clean_device(device(name=sync.loads(b'"a\xff"')), {}))
 
     async def test_log_is_brief(self):
         answer = await self.client.app["http"].get(f"http://{self.wled_host()}/nothing")

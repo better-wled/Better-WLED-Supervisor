@@ -14,8 +14,7 @@
 
 #include "wled.h"
 #include "better_trust.h"
-#include "better_home.h"  // BETTER_ID, BETTER_HOST, BETTER_PORT
-#include "better_keys.h"
+#include "better_settings.h"  // the device's id and the app's address
 
 #ifdef ESP8266
 #include <ESP8266WiFi.h>
@@ -95,10 +94,18 @@ bool ask(WiFiClient& client, const char* path) {
 #ifdef ESP8266
   client.setTimeout(3000);
 #endif
-  if (!client.connect(BETTER_HOST, BETTER_PORT)) return false;
-  client.print(F("GET /sync/" BETTER_ID));
+  char id[sizeof(betterBlock.id)], home[sizeof(betterBlock.home)];
+  uint8_t port[2];
+  BETTER_GET(id, id);
+  BETTER_GET(home, home);
+  BETTER_GET(port, port);
+  if (!home[0] || !client.connect(home, port[0] | port[1] << 8)) return false;
+  client.print(F("GET /sync/"));
+  client.print(id);
   client.print(path);
-  client.print(F(" HTTP/1.0\r\nHost: " BETTER_HOST "\r\n\r\n"));
+  client.print(F(" HTTP/1.0\r\nHost: "));
+  client.print(home);
+  client.print(F("\r\n\r\n"));
   char line[200];
   if (!readLine(client, line, sizeof(line)) || !strstr(line, " 200")) return false;
   while (readLine(client, line, sizeof(line))) if (!line[0]) return true;
@@ -217,7 +224,8 @@ enum Result { UNREACHABLE, NOTHING, READY };
 Result getConfiguration() {
   char nonce[33], path[230];
   betterRandom(nonce);
-  snprintf_P(path, sizeof(path), PSTR("?mac=%s&nonce=%s&have=%s&keys=" BETTER_KEY_LIST), escapedMac.c_str(), nonce, revision);
+  snprintf_P(path, sizeof(path), PSTR("?mac=%s&nonce=%s&have=%s&keys=%s"), escapedMac.c_str(), nonce, revision,
+             betterKeyIds("").c_str());
   char signature[130], fresh[66], line[130];
   std::vector<Entry> files;
   uint8_t digest[32];

@@ -1,0 +1,40 @@
+// Added to WLED by Better WLED: what makes the firmware of one controller different from another's.
+//
+// The same firmware is used for all controllers with the same board. Before it is installed, the app writes
+// the values below over the empty ones in the finished file (better_wled/image.py has the same layout).
+// They are the defaults: whatever was saved on the controller itself still wins, except keys and address.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+#define BETTER_KEY_SIZE 91  // a public key as DER: a fixed header of 27 bytes, then the point (x and y)
+#define BETTER_MAX_KEYS 2
+
+struct __attribute__((packed)) BetterSettings {
+  char mark[32];          // how the app finds this
+  uint8_t filled;         // 1 once the app did
+  char ssid[33];
+  char password[65];
+  char name[33];
+  char hostname[33];      // empty: WLED's default
+  char hotspotPassword[65];
+  uint8_t ip[4], gateway[4], subnet[4], dns[4];  // all 0: DHCP
+  int8_t power;           // WiFi power as in WLED's settings, in quarters of a dBm; 0: WLED's default
+  char id[33];            // which device of the app this is
+  char home[65];          // where it finds the app
+  uint8_t port[2];
+  uint8_t keyCount;
+  uint8_t keys[BETTER_MAX_KEYS][BETTER_KEY_SIZE];
+  char keyIds[BETTER_MAX_KEYS][17];
+};
+
+extern const BetterSettings betterBlock;  // in flash
+
+// Read one of the values above.
+void betterRead(void* out, const void* value, size_t size);
+#define BETTER_GET(out, value) betterRead(out, &betterBlock.value, sizeof(betterBlock.value))
+
+// Use them as WLED's defaults, before it reads its saved settings.
+void betterDefaults();
+// The name and password of the hotspot, when WLED resets those.
+void betterHotspot();

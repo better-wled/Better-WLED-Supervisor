@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import gzip
 import hashlib
 import inspect
@@ -6,6 +7,7 @@ import json
 import os
 import pathlib
 import re
+import shutil
 import sys
 import tempfile
 import unittest
@@ -20,6 +22,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 sys.path[:0] = [str(ROOT / "better_wled"), str(ROOT / "tests")]
 import app as better_wled  # noqa: E402
 import firmware  # noqa: E402
+import image  # noqa: E402
 import pages  # noqa: E402
 import sync  # noqa: E402
 import trust  # noqa: E402
@@ -62,6 +65,10 @@ static void createEditHandler();
   multiWiFi.push_back(WiFiConfig(CLIENT_SSID,CLIENT_PASS)); // initialise vector with default WiFi
 
   if (aOtaEnabled) ArduinoOTA.begin();
+  if (resetAP) {
+    WLED_SET_AP_SSID();
+    strcpy_P(apPass, WLED_AP_PASS);
+  }
 """,
     "cfg.cpp": """  } else if (fromFS) {
     //if busses failed to load, add default (fresh install, FS issue, ...)
@@ -82,13 +89,15 @@ if "SLOW" in pathlib.Path("platformio_override.ini").read_text(): time.sleep(60)
 if "BROKEN" in pathlib.Path("platformio_override.ini").read_text(): print("error: broken"); sys.exit(1)
 print("token:", os.environ.get("SUPERVISOR_TOKEN"))
 out = pathlib.Path(os.environ["PLATFORMIO_BUILD_DIR"]) / sys.argv[3]; out.mkdir(parents=True, exist_ok=True)
-strings = [eval("b" + s) for s in re.findall(r'#define \\w+ (".*")', config)]
-rows = re.findall(r"\\{([\\d,]+)\\}", pathlib.Path("wled00/better_keys.h").read_text())
-keys = b"".join(bytes(map(int, row.split(","))) for row in rows)
 chip = 5 if "c3" in sys.argv[3] else 0
 better = re.search(r'root\\["better"\\] = "(.*)";', pathlib.Path("wled00/json.cpp").read_text())[1]
 built = f"BUILT {pathlib.Path('tag').read_text().strip()[1:]} BETTER {better}".encode()
-(out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + built + b"\\0" + b"".join(s + b"\\0" for s in strings) + keys)
+sys.path.insert(0, "{APP}"); import image
+data = built + b"\\0" + image.MARK + bytes(image.LAYOUT.size - 32 + 500)
+head = bytearray(24); head[0], head[1], head[12], head[23] = 0xE9, 1, chip, 1
+raw = bytes(head) + bytes(4) + len(data).to_bytes(4, "little") + data
+raw += bytes(16 - len(raw) % 16 + 32)
+(out / "firmware.bin").write_bytes(image.seal(raw))
 (out / "bootloader.bin").write_bytes(b"BOOT")
 (out / "better_flash.json").write_text(json.dumps({"flash_images": [{"offset": "0x1000", "path": str(out / "bootloader.bin")}]}))
 """
@@ -120,7 +129,7 @@ class Base(unittest.IsolatedAsyncioTestCase):
         tools = self.tmp / "bin"
         tools.mkdir()
         for name, script in (("git", GIT), ("npm", NPM), ("pio", PIO)):
-            (tools / name).write_text(script)
+            (tools / name).write_text(script.replace("{APP}", str(ROOT / "better_wled")))
             (tools / name).chmod(0o755)
         sources = self.tmp / "sources"
         write_sources(sources)
@@ -147,6 +156,9 @@ class Base(unittest.IsolatedAsyncioTestCase):
         github.router.add_get("/repos/wled/WLED/releases/latest", self.release)
         github.router.add_get("/wled/WLED/{tag}/platformio.ini", self.ini)
         github.router.add_get("/wled/WLED/releases/download/{tag}/{file}", self.official)
+        github.router.add_get("/better-wled/Better-WLED-Supervisor/releases/download/{tag}/{file}", self.published)
+        self.preparing = False
+        self.ready = {}  # the ready-made firmware; without any, the app builds it
         self.github = TestServer(github)
         await self.github.start_server()
         firmware.API = firmware.RAW = firmware.DOWNLOADS = str(self.github.make_url("")).rstrip("/")
@@ -170,6 +182,16 @@ class Base(unittest.IsolatedAsyncioTestCase):
         if request.match_info["file"] != "WLED_16.0.0_ESP32.bin":
             raise web.HTTPNotFound
         return web.Response(body=b"\xe9" + bytes(12) + b"OFFICIAL 16.0.0")
+
+    async def published(self, request):
+        if request.match_info["file"] == "boards.json" and not self.preparing:
+            return web.json_response([])
+        content = self.ready.get(f"{request.match_info['tag']}/{request.match_info['file']}")
+        return web.Response(body=content) if content else web.Response(status=404)
+
+    def settings_in(self, device_id):
+        content = (firmware.DATA / "cache/images" / device_id / "firmware.bin").read_bytes()
+        return content, content.index(image.MARK)
 
     async def offer(self, query=""):
         [listed] = await (await self.client.get("/devices")).json()
@@ -325,9 +347,9 @@ class FirmwareTest(Base):
     def test_version_is_raised_with_the_firmware(self):
         """If this fails: set BETTER_VERSION to the app's new version, and put both new values here."""
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
-            inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.home_header, trust.header))]
+            inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.7.0", "8ff156e4095a4a1f"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.9.0", "49e0c0903bd138b6"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -478,6 +500,7 @@ class FirmwareTest(Base):
             {**ADDRESS, "gateway": "192.168.2.1"}, {**ADDRESS, "gateway": "192.168.1.50"},
             {**ADDRESS, "ip": "192.168.1.255"}, {**ADDRESS, "subnet": "255.0.255.0"},
             {**ADDRESS, "subnet": "0.0.0.255"}, {**ADDRESS, "dns": "router"}, {**ADDRESS, "ip": ["x"]},
+            {"power": 79}, {"power": "x"},
         ):
             with self.subTest(changes):
                 self.assertTrue(await self.post("save", device(**changes), status=400))
@@ -489,31 +512,128 @@ class FirmwareTest(Base):
     async def test_parameters(self):
         clean = firmware.clean_device(device(
             **ADDRESS, hostname="Desk-1", usermods="Temperature, multi_relay",
-            defines="-D WLED_DISABLE_ALEXA\nA=4", ap_password="12345678",
+            defines="-D WLED_DISABLE_ALEXA\nA=4", ap_password="12345678", power="34",
             outputs=[{"type": "WS2812_RGB", "pins": "16", "count": "60"}], milliamps="3000", relay=12,
         ), {})
-        header = firmware.my_config(clean, WIFI)
-        for line in (
-            "BETTER_IP 192,168,1,50", "BETTER_GATEWAY 192,168,1,1", "BETTER_SUBNET 255,255,255,0",
-            "BETTER_DNS 8,8,8,8", 'MDNS_NAME "desk-1"', 'WLED_AP_PASS "12345678"',
-            'WLED_AP_SSID "Desk"',
-        ):
-            self.assertIn(f"#define {line}\n", header)
+        app = self.client.app["firmware"]
+        app.data["wifi"] = WIFI
+        def built(device):
+            return [value.rstrip(b"\0") if isinstance(value, bytes) else value
+                    for value in image.LAYOUT.unpack(app.settings("one", device))]
+        self.assertEqual(built(clean)[1:13], [
+            1, WIFI["ssid"].encode(), WIFI["password"].encode(), b"Desk", b"desk-1", b"12345678",
+            bytes((192, 168, 1, 50)), bytes((192, 168, 1, 1)), bytes((255, 255, 255)), bytes((8, 8, 8, 8)), 34, b"one"])
+        self.assertEqual(built(clean)[13:16], [b"192.0.2.1", 0 + app.sync.home()[1], 1])
         # LEDs and pins are WLED's own settings, also for devices saved by earlier versions of the app.
-        old = {key: value for key, value in clean.items() if key not in ADDRESS and key != "dns"}
+        old = {key: value for key, value in clean.items() if key not in (*ADDRESS, "dns", "power", "espnow")}
         old.update(outputs=[{"type": "WS2812_RGB", "pins": "16", "count": 60}], milliamps=3000, relay=12)
-        for text in (header, firmware.my_config(old, WIFI)):
-            for macro in ("LED_TYPES", "DATA_PINS", "PIXEL_COUNTS", "ABL_"):
-                self.assertNotIn(macro, text)
-            for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
-                self.assertIn(f"#define {macro} -1\n", text)
-        self.assertNotIn("BETTER_IP", firmware.my_config(old, WIFI))
-        self.assertNotIn("BETTER_IP", firmware.my_config(firmware.clean_device(device(ip="0.0.0.0"), {}), WIFI))
+        self.assertEqual(built(old)[7:12], [b"", b"", b"", b"", 0])
+        for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
+            self.assertIn(f"#define {macro} -1\n", firmware.my_config())
+        without = "".join(f"  -D WLED_DISABLE_{name}\n" for name in ("MQTT", "ALEXA", "HUESYNC", "ESPNOW"))
         self.assertEqual(firmware.override_ini(clean), (
             "[env:better_esp32dev]\nextends = env:esp32dev\n"
-            "build_flags = ${env:esp32dev.build_flags}\n  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
+            f"build_flags = ${{env:esp32dev.build_flags}}\n{without}  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
             "custom_usermods = ${env:esp32dev.custom_usermods} Temperature multi_relay\n"
         ))
+        self.assertNotIn("ESPNOW", firmware.override_ini(firmware.clean_device(device(espnow=True), {})))
+        self.assertEqual([firmware.customized(firmware.clean_device(device(**more), {})) for more in (
+            {}, {"power": "8", "hostname": "x"}, {"espnow": True}, {"defines": "A"}, {"usermods": "x"})],
+            [False, False, True, True, True])
+
+    def test_checksums(self):
+        """Against the plain way to calculate them, as in esptool and Arduino's elf2bin.py."""
+        data = os.urandom(5000)
+        def app(size):
+            body = b"\0\0\0\0" + size.to_bytes(4, "little") + bytes(8) + data[8:size]
+            value = functools.reduce(lambda a, b: a ^ b, body[8:], 0xEF)
+            return body, value
+        body, value = app(5000)
+        esp32 = b"\xe9\x01" + bytes(21) + b"\x01" + body
+        esp32 += bytes(15 - len(esp32) % 16) + bytes([value])
+        esp32 += hashlib.sha256(esp32).digest()
+        self.assertEqual(image.seal(esp32), esp32)
+        self.assertEqual(image.seal(esp32[:-33] + bytes(33)), esp32)
+
+        esp8266 = b"\xe9" + b"\xaa" * 4095 + b"\xe9\x01" + bytes(6) + body
+        esp8266 += bytes(15 - len(esp8266) % 16) + bytes([value])
+        crc = 0xFFFFFFFF
+        for byte in esp8266:
+            for bit in range(7, -1, -1):
+                top = crc >> 31 ^ byte >> bit & 1
+                crc = (crc << 1 & 0xFFFFFFFF) ^ (0x04C11DB7 if top else 0)
+        sealed = esp8266[:4112] + len(esp8266).to_bytes(4, "little") + crc.to_bytes(4, "little") + esp8266[4120:]
+        self.assertEqual(image.seal(esp8266), sealed)
+        self.assertEqual(image.seal(sealed), sealed)
+        for broken in (b"", b"\xe9", esp32[:3000], esp8266[:6000], b"x" * 9000, esp32[:-20]):
+            with self.subTest(len(broken)), self.assertRaises(image.BadImage):
+                image.seal(broken)
+
+    async def publish(self, tag="v16.1.0", **about):
+        """What the workflow on GitHub publishes: built by the same code."""
+        app = self.client.app["firmware"]
+        base = self.tmp / "published"
+        await app.build(firmware.Job("x", "x", "build"), firmware.clean_device(device(), {}), tag, base)
+        about = {**json.loads((base / "base.json").read_text()), **about}
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as file:
+            file.writestr("base.json", json.dumps(about))
+            for name in ("firmware.bin", "factory.bin"):
+                file.write(base / name, name)
+        folder = f"firmware-{tag}-{firmware.BETTER_VERSION}"
+        self.ready.update({f"{folder}/esp32dev.zip": archive.getvalue(), f"{folder}/boards.json": b"[]"})
+        shutil.rmtree(firmware.DATA / "cache")
+
+    async def test_ready_made_firmware(self):
+        await self.publish()
+        await self.post("wifi", WIFI)
+        one, two = [await self.post("save", device(name=name)) for name in ("One", "Two")]
+        other = await self.post("save", device(name="Three", espnow=True))
+        async def built(device_id):
+            await self.post(f"build/{device_id}")
+            self.assertEqual((await self.finished(device_id))["state"], "done")
+            return (firmware.DATA / "cache/images" / device_id / "firmware.bin").read_bytes()
+        first = await built(one)
+        self.ready.clear()  # downloaded once for all devices with this board
+        second = await built(two)
+        self.assertFalse((firmware.DATA / "cache/source").exists())
+        for name, content in (("One", first), ("Two", second)):
+            self.assertIn(name.encode() + bytes(20), content)
+            self.assertIn(WIFI["password"].encode() + b"\0", content)
+            self.assertEqual(image.seal(content), content)
+        [base] = (firmware.DATA / "cache/bases").iterdir()
+        self.assertFalse(any(WIFI["ssid"].encode() in path.read_bytes() for path in base.iterdir()))
+        # A changed value needs no download and no build either.
+        await self.post(f"save/{one}", device(name="Kitchen"))
+        self.assertFalse(next(d for d in (await self.state())["devices"] if d["id"] == one)["image"]["current"])
+        self.assertIn(b"Kitchen", await built(one))
+        # Its own build options do.
+        await built(other)
+        self.assertTrue((firmware.DATA / "cache/source").exists())
+
+    async def test_ready_made_firmware_that_cannot_be_used(self):
+        await self.post("wifi", WIFI)
+        one = await self.post("save", device())
+        for about in ({"board": "other"}, {"version": "16.0.0"}, {"better": "1.0.0"}, {"offset": 1}, {"offset": "x"}):
+            with self.subTest(about):
+                await self.publish(**about)
+                await self.post(f"build/{one}")
+                self.assertIn("cannot be used", (await self.finished(one))["step"])
+        self.ready = dict.fromkeys(self.ready, b"junk")
+        await self.post(f"build/{one}")
+        self.assertIn("cannot be used", (await self.finished(one))["step"])
+        with unittest.mock.patch.object(firmware, "DOWNLOADS", "http://127.0.0.1:1"):  # not a reason to build for long
+            await self.post(f"build/{one}")
+            self.assertIn("could not be downloaded", (await self.finished(one))["step"])
+        self.assertFalse((firmware.DATA / "cache/source").exists())
+
+    async def test_new_release_waits_for_its_firmware(self):
+        self.latest, self.preparing = "v16.2.0", True
+        await self.post("check")
+        self.assertEqual([(await self.state())[key] for key in ("version", "preparing")], ["16.1.0", "16.2.0"])
+        self.preparing = False
+        await self.post("check")
+        self.assertEqual([(await self.state())[key] for key in ("version", "preparing")], ["16.2.0", ""])
 
     async def test_update_over_the_network(self):
         one = await self.add_existing()
@@ -677,8 +797,8 @@ class FirmwareTest(Base):
             await command(job, *args, compilers=compilers, **kwargs)
         async def build(free, cores=4):
             used.clear()
-            for old in (firmware.DATA / "cache/images").glob("*/image.json"):
-                old.unlink()
+            for folder in ("images", "bases"):
+                shutil.rmtree(firmware.DATA / "cache" / folder, ignore_errors=True)
             with (unittest.mock.patch.object(app, "command", record), unittest.mock.patch.object(firmware, "memory", free),
                   unittest.mock.patch.object(firmware.os, "cpu_count", lambda: cores)):
                 await self.post(f"build/{one}")

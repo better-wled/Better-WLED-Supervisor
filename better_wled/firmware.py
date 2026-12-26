@@ -1,10 +1,14 @@
-"""Builds WLED on this machine and installs it over USB (from the browser) or over the network.
+"""Prepares WLED's firmware for each device and installs it over USB (from the browser) or over the network.
+
+The firmware for a board is the same for everyone. It is downloaded ready-made, or built here when a
+device has its own build options; then the device's own values are put into it (image.py).
 
 /data/firmware.json      Wi-Fi details, the private keys and the devices to build for
 /data/ui                 WLED's pages, for versions that did not come with the app
 /data/backups            saved settings and firmware, one zip file each
 /data/cache/source       WLED at the version being built
 /data/cache/platformio   compilers
+/data/cache/bases/<..>   firmware for a board, without anything private
 /data/cache/images/<id>  finished firmware, which contains the Wi-Fi password
 """
 
@@ -33,6 +37,7 @@ import zipfile
 import aiohttp
 from aiohttp import web
 
+import image
 import pages
 import sync
 import trust
@@ -47,11 +52,14 @@ RAW = "https://raw.githubusercontent.com"
 DOWNLOADS = "https://github.com"
 # WLED keeps the address it was built from in the firmware.
 ORIGIN = "https://github.com/better-wled/Better-WLED"
+# Where .github/workflows/firmware.yml publishes the ready-made firmware.
+APP_REPO = "better-wled/Better-WLED-Supervisor"
+KEEP_BASES = 12
 OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.7.0"
+BETTER_VERSION = "1.9.0"
 KEEP_BACKUPS = 5
 CHECK_EVERY = 6 * 3600
 FREE_SPACE = 5 * 1024**3
@@ -77,6 +85,11 @@ TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NOT_NOW = 24 * 3600  # how long "Not now" lasts
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
 
+POWERS = (78, 76, 74, 68, 60, 52, 44, 34, 28, 20, 8)  # as in WLED's WiFi settings, in quarters of a dBm
+# Left out of the firmware: Home Assistant does these jobs. ESP-NOW is a build option of the app.
+WITHOUT = ("MQTT", "ALEXA", "HUESYNC")
+
+
 class Invalid(Exception):
     """Something the user entered cannot be used."""
 
@@ -91,14 +104,6 @@ class LowMemory(Failed):
 
 class PinNeeded(Failed, Invalid):
     """The controller's settings are locked, and its PIN is not known here or wrong."""
-
-
-def c_string(value: str) -> str:
-    """Quote as a C string; octal escapes keep quotes, backslashes and UTF-8 intact."""
-    return '"' + "".join(
-        chr(b) if chr(b).isascii() and (chr(b).isalnum() or chr(b) in " -_.") else f"\\{b:03o}"
-        for b in value.encode()
-    ) + '"'
 
 
 def text(data: dict, key: str, label: str, low: int, high: int) -> str:
@@ -179,6 +184,9 @@ def clean_device(data: dict, old: dict) -> dict:
     ap_password = text(data, "ap_password", "Hotspot password", 8, 63)
     if not ap_password and not data.get("clear_ap_password"):
         ap_password = old.get("ap_password", "")
+    power = data.get("power") or 0
+    if str(power) not in map(str, (0, *POWERS)):
+        raise Invalid("Choose one of the listed values for the WiFi power.")
     mac = data.get("mac") or ""
     return {
         "name": name,
@@ -188,6 +196,8 @@ def clean_device(data: dict, old: dict) -> dict:
         "ap_password": ap_password,
         "usermods": " ".join(re.split(r"[\s,]+", usermods)).strip(),
         "defines": "\n".join(defines),
+        "power": int(power),
+        "espnow": data.get("espnow") is True,
         "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
         "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
     }
@@ -218,18 +228,14 @@ DEFAULTS = (
      r"#if (?:false && )?defined\(ARDUINO_ARCH_ESP32\) && !defined\(WLED_DISABLE_OTA\)(\n  // ESP32 bootloader)",
      r"#if false && defined(ARDUINO_ARCH_ESP32) && !defined(WLED_DISABLE_OTA)\1"),
     ("wled00/wled_server.cpp", r'if \((?:false && )?request->hasArg\("revert"\)', 'if (false && request->hasArg("revert")'),
-    # WLED has no build option for a fixed address. This runs before the settings are read, so those win.
+    # The device's own values, and the configuration. This runs before WLED reads its saved settings, so those win.
     ("wled00/wled.cpp",
-     r"(\n  multiWiFi\.push_back\(WiFiConfig\(CLIENT_SSID, ?CLIENT_PASS\)\);.*\n)(?:#ifdef BETTER_IP\n(?:  .*\n)+#endif\n)?(?:  betterSync.*\n)?",
-     r"\1#ifdef BETTER_IP\n"
-     "  multiWiFi[0].staticIP = IPAddress(BETTER_IP);\n"
-     "  multiWiFi[0].staticGW = IPAddress(BETTER_GATEWAY);\n"
-     "  multiWiFi[0].staticSN = IPAddress(BETTER_SUBNET);\n"
-     "  dnsAddress = IPAddress(BETTER_DNS);\n"
-     "#endif\n"
+     r"(\n  multiWiFi\.push_back\(WiFiConfig\(CLIENT_SSID, ?CLIENT_PASS\)\);.*\n)(?:#ifdef BETTER_IP\n(?:  .*\n)+#endif\n)?(?:  better\w+\(\);.*\n)*",
+     r"\1  betterDefaults();\n"
      "  betterSync();  // the configuration from Home Assistant, before any pin is used\n"),
-    ("wled00/wled.cpp", r'#include "wled.h"\n(?:#include "better_trust.h"\n)?',
-     '#include "wled.h"\n#include "better_trust.h"\n'),
+    ("wled00/wled.cpp", r"(\n    strcpy_P\(apPass, WLED_AP_PASS\);\n)(?:    betterHotspot\(\);\n)?", r"\1    betterHotspot();\n"),
+    ("wled00/wled.cpp", r'#include "wled.h"\n(?:#include "better_\w+.h"\n)*',
+     '#include "wled.h"\n#include "better_trust.h"\n#include "better_settings.h"\n'),
     # Without a configuration, WLED would start with an LED output on the board's default pin.
     ("wled00/cfg.cpp", r"\} else if \((?:false && )?fromFS\) \{(\n    //if busses failed to load)",
      r"} else if (false && fromFS) {\1"),
@@ -273,47 +279,33 @@ def change_defaults(source: pathlib.Path) -> None:
         write_changed(source / "wled00" / name, code)
 
 
-def my_config(device: dict, wifi: dict) -> str:
-    """WLED's own file for personal defaults, wled00/my_config.h."""
+def my_config() -> str:
+    """WLED's own file for personal defaults, wled00/my_config.h. The same for every device."""
     defines = {
-        "CLIENT_SSID": c_string(wifi["ssid"]),
-        "CLIENT_PASS": c_string(wifi["password"]),
-        "SERVERNAME": c_string(device["name"]),
         # No pin is used until there is a configuration, whatever the board's defaults are.
         "BTNPIN": "-1",
         "BTNTYPE": "BTN_TYPE_NONE",
         "RLYPIN": "-1",
         "IRPIN": "-1",
     }
-    if device["hostname"]:
-        defines["MDNS_NAME"] = c_string(device["hostname"])
-    if device.get("ip"):  # absent in devices saved by versions before 1.5
-        for key, macro in (
-            ("ip", "BETTER_IP"), ("gateway", "BETTER_GATEWAY"), ("subnet", "BETTER_SUBNET"), ("dns", "BETTER_DNS"),
-        ):
-            defines[macro] = device[key].replace(".", ",")
-    if device["ap_password"]:
-        defines["WLED_AP_SSID"] = defines["SERVERNAME"]
-        defines["WLED_AP_PASS"] = c_string(device["ap_password"])
     # Some boards set these too; the values here win.
     return "#pragma once\n" + "".join(
         f"#undef {name}\n#define {name} {value}\n" for name, value in defines.items()
     )
 
 
-def home_header(device_id: str, home: tuple[str, int | None]) -> str:
-    """better_home.h: which device this is, and where it finds this app."""
-    host, port = home
-    return (f"#pragma once\n#define BETTER_ID {c_string(device_id)}\n"
-            f"#define BETTER_HOST {c_string(host)}\n#define BETTER_PORT {port or 0}\n")
+def customized(device: dict) -> bool:
+    """Whether a device needs firmware of its own, which has to be built here."""
+    return bool(device["defines"] or device["usermods"] or device.get("espnow"))
 
 
 def override_ini(device: dict) -> str:
     """WLED's own file for personal boards, platformio_override.ini."""
     board = device["board"]
-    lines = [f"[env:better_{board}]", f"extends = env:{board}"]
+    without = [*WITHOUT, *([] if device.get("espnow") else ["ESPNOW"])]
+    lines = [f"[env:better_{board}]", f"extends = env:{board}", f"build_flags = ${{env:{board}.build_flags}}",
+             *(f"  -D WLED_DISABLE_{feature}" for feature in without)]
     if device["defines"]:
-        lines.append(f"build_flags = ${{env:{board}.build_flags}}")
         lines += [f"  -D {define}" for define in device["defines"].split("\n")]
     if device["usermods"]:
         lines.append(f"custom_usermods = ${{env:{board}.custom_usermods}} {device['usermods']}")
@@ -396,6 +388,7 @@ class Firmware:
         self.running: asyncio.Task | None = None
         self.check_error = ""
         self.checked = float("-inf")
+        self.preparing = ""  # a WLED release whose ready-made firmware is not there yet
         self.check_lock = asyncio.Lock()
 
     def save(self) -> None:
@@ -420,7 +413,9 @@ class Firmware:
                     tag = (await response.json())["tag_name"]
                 if not TAG.fullmatch(tag):
                     raise ValueError(f"unexpected version {tag!r}")
-                if tag != self.data["release"].get("tag"):
+                known = self.data["release"].get("tag")
+                self.preparing = tag if known and tag != known and not await self.is_ready(tag) else ""
+                if tag != known and not self.preparing:
                     async with self.app["ws"].get(
                         f"{RAW}/{WLED_REPO}/{tag}/platformio.ini",
                         timeout=timeout,
@@ -540,12 +535,22 @@ class Firmware:
     def wifi(self, device: dict) -> dict:
         return device["wifi"] if device["wifi"]["ssid"] else self.data["wifi"]
 
+    def base_name(self, device: dict, tag: str) -> str:
+        """The firmware a device needs, apart from its own values."""
+        return hashlib.sha256(f"{tag}\n{BETTER_VERSION}\n{override_ini(device)}".encode()).hexdigest()[:24]
+
+    def settings(self, device_id: str, device: dict) -> bytes:
+        try:
+            return image.block(
+                wifi=self.wifi(device), device=device, device_id=device_id, home=self.sync.home(),
+                keys=[(trust.der(key), trust.key_id(key)) for key in self.trusted()],
+            )
+        except image.BadImage as err:
+            raise Failed(str(err)) from None
+
     def fingerprint(self, device_id: str, device: dict, tag: str) -> str:
         """Changes when the firmware would."""
-        return hashlib.sha256(
-            f"{tag}\n{my_config(device, self.wifi(device))}\n{override_ini(device)}\n{DEFAULTS}"
-            f"\n{TRUST_CODE}\n{PAGES_VERSION}\n{trust.header(self.trusted())}{home_header(device_id, self.sync.home())}".encode()
-        ).hexdigest()
+        return hashlib.sha256(self.base_name(device, tag).encode() + self.settings(device_id, device)).hexdigest()
 
     # --- Keys ----------------------------------------------------------------------------------
 
@@ -643,6 +648,7 @@ class Firmware:
             "better": BETTER_VERSION,
             "boards": release.get("boards", []),
             "check_error": self.check_error,
+            "preparing": self.preparing.removeprefix("v"),
             "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
             "devices": sorted(devices, key=lambda device: device["name"].lower()),
             "controllers": [c for c in controllers if c["mac"] not in linked],
@@ -778,7 +784,7 @@ class Firmware:
         device = dict(self.data["devices"][job.device])
         image = self.image(job.device)
         if not image or image["fingerprint"] != self.fingerprint(job.device, device, tag):
-            await self.build(job, device, tag)
+            await self.prepare(job, device, tag)
         if job.action == "update":
             await self.install(job, device)
         else:
@@ -868,7 +874,97 @@ class Firmware:
             await asyncio.sleep(5)
             await self.command(job, "pio", "run", "-e", environment, cwd=source, board=board)
 
-    async def build(self, job: Job, device: dict, tag: str) -> None:
+    # --- Firmware for a board ------------------------------------------------------------------
+
+    def ready_url(self, tag: str, file: str) -> str:
+        return f"{DOWNLOADS}/{APP_REPO}/releases/download/firmware-{tag}-{BETTER_VERSION}/{file}"
+
+    async def is_ready(self, tag: str) -> bool:
+        async with self.app["ws"].get(
+            self.ready_url(tag, "boards.json"), timeout=aiohttp.ClientTimeout(total=20)
+        ) as response:
+            if response.status == 404:
+                return False
+            response.raise_for_status()
+            return True
+
+    async def prepare(self, job: Job, device: dict, tag: str) -> None:
+        """Get the firmware for the device's board, and put the device's own values into it."""
+        base = self.cache / "bases" / self.base_name(device, tag)
+        if not (base / "base.json").exists():
+            if customized(device):
+                job.log.append("This device has its own build options, so its firmware is built here.")
+                await self.build(job, device, tag, base)
+            elif not await self.download(job, device["board"], tag, base):
+                job.log.append(f"There is no ready-made firmware for WLED {tag} on this board, so it is built here.")
+                await self.build(job, device, tag, base)
+        job.step = "Adding the device's settings"
+        os.utime(base)
+        await asyncio.to_thread(self.compose, job.device, device, tag, base)
+
+    async def download(self, job: Job, board: str, tag: str, base: pathlib.Path) -> bool:
+        job.step = "Downloading the firmware"
+        try:
+            async with self.app["ws"].get(
+                self.ready_url(tag, f"{board}.zip"), timeout=aiohttp.ClientTimeout(total=300, sock_read=30)
+            ) as response:
+                if response.status == 404:
+                    return False
+                response.raise_for_status()
+                content = await response.read()
+        except (aiohttp.ClientError, TimeoutError) as err:
+            raise Failed(f"The firmware could not be downloaded ({err or 'timed out'}), so nothing was changed. "
+                         "Check Home Assistant's internet connection and try again.") from None
+
+        def unpack() -> None:
+            try:
+                with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                    files = {name: archive.read(name) for name in ("firmware.bin", "factory.bin")}
+                    about = json.loads(archive.read("base.json"))
+                if (about["board"], about["version"], about["better"]) != (board, tag.removeprefix("v"), BETTER_VERSION):
+                    raise ValueError("it is for something else")
+                if files["factory.bin"][about["offset"]:] != files["firmware.bin"]:
+                    raise ValueError("it is incomplete")
+            except (zipfile.BadZipFile, KeyError, TypeError, ValueError) as err:
+                raise Failed(f"The downloaded firmware cannot be used ({err}), so nothing was changed.") from None
+            self.keep_base(base, files["firmware.bin"], files["factory.bin"], about)
+
+        await asyncio.to_thread(unpack)
+        return True
+
+    def keep_base(self, base: pathlib.Path, firmware: bytes, factory: bytes, about: dict) -> None:
+        temporary = base.with_suffix(".tmp")
+        shutil.rmtree(temporary, ignore_errors=True)
+        temporary.mkdir(mode=0o700, parents=True)
+        (temporary / "firmware.bin").write_bytes(firmware)
+        (temporary / "factory.bin").write_bytes(factory)
+        (temporary / "base.json").write_text(json.dumps(about))
+        shutil.rmtree(base, ignore_errors=True)
+        temporary.rename(base)
+        for old in sorted(base.parent.iterdir(), key=lambda path: path.stat().st_mtime)[:-KEEP_BASES]:
+            shutil.rmtree(old, ignore_errors=True)
+
+    def compose(self, device_id: str, device: dict, tag: str, base: pathlib.Path) -> None:
+        about = json.loads((base / "base.json").read_text())
+        try:
+            firmware = image.fill((base / "firmware.bin").read_bytes(), self.settings(device_id, device))
+        except image.BadImage as err:
+            raise Failed(f"{err} Better WLED needs an update.") from None
+        images = self.cache / "images"
+        images.mkdir(mode=0o700, parents=True, exist_ok=True)
+        temporary = images / f"{device_id}.tmp"
+        shutil.rmtree(temporary, ignore_errors=True)
+        temporary.mkdir()
+        (temporary / "firmware.bin").write_bytes(firmware)
+        (temporary / "factory.bin").write_bytes((base / "factory.bin").read_bytes()[:about["offset"]] + firmware)
+        (temporary / "image.json").write_text(json.dumps({
+            "version": about["version"], "better": about["better"], "chip": about["chip"],
+            "fingerprint": self.fingerprint(device_id, device, tag),
+        }))
+        shutil.rmtree(images / device_id, ignore_errors=True)
+        temporary.rename(images / device_id)
+
+    async def build(self, job: Job, device: dict, tag: str, base: pathlib.Path) -> None:
         if (free := memory()) < START_MEMORY:
             raise Failed(f"Not enough memory: {free // 2**20} MB is free, and building needs at least "
                          f"{START_MEMORY // 2**20} MB. Stop other apps, or build on a stronger Home Assistant.")
@@ -889,24 +985,20 @@ class Firmware:
             marker.write_text(tag)
         await self.prepare_pages(job, source, tag)
 
-        wifi = self.wifi(device)
-        fingerprint = self.fingerprint(job.device, device, tag)
-        home = home_header(job.device, self.sync.home())
-        (source / "wled00/my_config.h").write_text(my_config(device, wifi))
+        write_changed(source / "wled00/my_config.h", my_config())
         (source / "platformio_override.ini").write_text(override_ini(device))
         if "WLED_USE_MY_CONFIG" not in (source / "platformio.ini").read_text():
             raise Failed(f"WLED {tag} no longer supports built-in settings. Better WLED needs an update.")
         change_defaults(source)
-        keys = self.trusted()
-        write_changed(source / "wled00/better_keys.h", trust.header(keys))
-        write_changed(source / "wled00/better_home.h", home)
+        for name in ("better_keys.h", "better_home.h"):  # before 1.9.0
+            (source / "wled00" / name).unlink(missing_ok=True)
         first = not (self.cache / "platformio/platforms").exists()
         job.step = "Building" + (" (the first time also downloads the compilers)" if first else "")
         environment = f"better_{device['board']}"
         await self.compile(job, environment, source, device["board"])
         job.step = "Preparing the files"
         await asyncio.to_thread(
-            self.collect, job.device, source / ".pio/build" / device["board"] / environment, tag, wifi, fingerprint, keys
+            self.collect, source / ".pio/build" / device["board"] / environment, device["board"], tag, base
         )
 
     async def prepare_pages(self, job: Job, source: pathlib.Path, tag: str) -> None:
@@ -931,17 +1023,15 @@ class Firmware:
         await self.command(job, "npm", "run", "build", "--", "--force", cwd=source)
         done.write_text(PAGES_VERSION)
 
-    def collect(
-        self, device_id: str, built: pathlib.Path, tag: str, wifi: dict, fingerprint: str,
-        keys: list,
-    ) -> None:
+    def collect(self, built: pathlib.Path, board: str, tag: str, base: pathlib.Path) -> None:
         """Keep the parts of a finished build, once they are known to be right."""
         firmware = (built / "firmware.bin").read_bytes()
-        for value in (wifi["ssid"], wifi["password"]):
-            if value and value.encode() + b"\0" not in firmware:
-                raise Failed("The Wi-Fi details did not end up in the firmware.")
-        if any(trust.der(key) not in firmware for key in keys):
-            raise Failed("The trusted keys did not end up in the firmware.")
+        try:
+            image.fill(firmware, bytes(image.LAYOUT.size))
+            if image.seal(firmware) != firmware:
+                raise image.BadImage("The firmware's checksums are not made the way this app knows.")
+        except image.BadImage as err:
+            raise Failed(f"{err} Better WLED needs an update.") from None
         extra = json.loads((built / "better_flash.json").read_text())  # from lean.py
         parts = [(int(part["offset"], 0), pathlib.Path(part["path"]).read_bytes())
                  for part in extra.get("flash_images", [])]
@@ -957,18 +1047,10 @@ class Firmware:
                 raise Failed("The parts of the firmware overlap.")
             factory += b"\xff" * (offset - len(factory)) + content
 
-        images = self.cache / "images"
-        images.mkdir(mode=0o700, exist_ok=True)
-        temporary = images / f"{device_id}.tmp"
-        shutil.rmtree(temporary, ignore_errors=True)
-        temporary.mkdir()
-        (temporary / "firmware.bin").write_bytes(firmware)
-        (temporary / "factory.bin").write_bytes(factory)
-        (temporary / "image.json").write_text(json.dumps(
-            {"version": tag.removeprefix("v"), "better": BETTER_VERSION, "chip": chip, "fingerprint": fingerprint}
-        ))
-        shutil.rmtree(images / device_id, ignore_errors=True)
-        temporary.rename(images / device_id)
+        self.keep_base(base, firmware, bytes(factory), {
+            "board": board, "version": tag.removeprefix("v"), "better": BETTER_VERSION, "chip": chip,
+            "offset": len(factory) - len(firmware),
+        })
 
     # --- Controllers over the network ----------------------------------------------------------
 

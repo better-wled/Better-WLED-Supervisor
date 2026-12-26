@@ -15,6 +15,8 @@
 #define F(text) text
 #define PSTR(text) text
 #define snprintf_P snprintf
+#define PROGMEM
+#define memcpy_P memcpy
 struct String : std::string { using std::string::string; };
 inline String escapedMac("aabbccddeeff");
 #define HW_RND_REGISTER rand()

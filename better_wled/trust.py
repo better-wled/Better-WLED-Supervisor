@@ -95,15 +95,6 @@ def fingerprint(key: ec.EllipticCurvePublicKey) -> str:
     return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
 
 
-def header(keys: list[ec.EllipticCurvePublicKey]) -> str:
-    """better_keys.h for the firmware."""
-    rows = ", ".join("{" + ",".join(map(str, der(key))) + "}" for key in keys)
-    ids = ",".join(f'\\"{key_id(key)}\\"' for key in keys)
-    names = ",".join(map(key_id, keys))
-    return (f'#pragma once\n#define BETTER_KEYS {{{rows}}}\n#define BETTER_KEY_IDS "{ids}"\n'
-            f'#define BETTER_KEY_LIST "{names}"\n')
-
-
 def sign(key: ec.EllipticCurvePrivateKey, mac: str, challenge: str, content: bytes, purpose: bytes = UPDATE) -> str:
     message = purpose + mac.encode() + challenge.encode() + content
     r, s = decode_dss_signature(key.sign(message, ec.ECDSA(hashes.SHA256())))
