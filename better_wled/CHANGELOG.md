@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.2
+
+- New icon: the chip from WLED's logo with the yellow "Better" banner. Controllers do not need an update for this
+
 ## 1.7.1
 
 - Building firmware needs much less memory: 500 MB free instead of 900 MB. The firmware stays the same, so
