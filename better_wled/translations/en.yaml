@@ -1,0 +1,6 @@
+configuration:
+  devices:
+    name: Extra controllers
+    description: >-
+      Only needed for controllers that are not in Home Assistant's WLED integration.
+      Host is an IP address or host name, such as 192.168.1.50.

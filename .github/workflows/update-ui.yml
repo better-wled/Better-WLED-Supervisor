@@ -1,0 +1,48 @@
+name: Add new WLED pages
+
+on:
+  schedule:
+    - cron: '30 3 * * *' # daily, before Better-WLED builds the firmware
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: update-ui
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Look for a new WLED release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/wled/WLED/releases/latest --jq .tag_name)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ ! -d "better_wled/ui/${tag#v}" ]; then echo "new=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-node@v7
+        if: steps.check.outputs.new
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v7
+        if: steps.check.outputs.new
+        with:
+          python-version: '3.14'
+      - name: Build, test and commit
+        if: steps.check.outputs.new
+        env:
+          TAG: ${{ steps.check.outputs.tag }}
+        run: |
+          python scripts/build_ui.py "$TAG"
+          pip install "aiohttp>=3.13,<4"
+          UI_VERSION="${TAG#v}" python tests/test_app.py
+          # Raise the last number of the app's version, so Home Assistant offers the update.
+          perl -i -pe 's/^(version: "\d+\.\d+\.)(\d+)/$1.($2+1)/e' better_wled/config.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add better_wled
+          git commit -m "Add the interface of WLED $TAG"
+          git push

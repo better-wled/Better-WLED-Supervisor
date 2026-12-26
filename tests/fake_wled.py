@@ -1,0 +1,116 @@
+"""A stand-in for a WLED controller: enough of its API to load the real interface."""
+
+import copy
+
+from aiohttp import WSMsgType, web
+
+SEGMENT = {
+    "id": 0, "start": 0, "stop": 30, "len": 30, "grp": 1, "spc": 0, "of": 0, "on": True,
+    "frz": False, "bri": 255, "cct": 127, "set": 0, "col": [[255, 160, 0], [0, 0, 0], [0, 0, 0]],
+    "fx": 0, "sx": 128, "ix": 128, "pal": 0, "c1": 128, "c2": 128, "c3": 16, "sel": True,
+    "rev": False, "mi": False, "o1": False, "o2": False, "o3": False, "si": 0, "m12": 0, "bm": 0,
+}
+STATE = {
+    "on": True, "bri": 128, "transition": 7, "bs": 0, "ps": -1, "pl": -1, "ledmap": 0,
+    "nl": {"on": False, "dur": 60, "mode": 1, "tbri": 0, "rem": -1},
+    "udpn": {"send": False, "recv": True, "sgrp": 1, "rgrp": 1}, "lor": 0, "mainseg": 0,
+    "seg": [SEGMENT],
+}
+
+
+class FakeWLED:
+    def __init__(self, name: str, version: str = "16.1.0") -> None:
+        self.state = copy.deepcopy(STATE)
+        self.info = {
+            "ver": version, "vid": 2612240, "cn": "Test", "release": "ESP32", "name": name,
+            "leds": {"count": 30, "pwr": 0, "fps": 0, "maxpwr": 0, "maxseg": 32, "bootps": 0,
+                     "seglc": [1], "lc": 1, "rgbw": False, "wv": 0, "cct": 0},
+            "str": False, "udpport": 21324, "simplifiedui": False, "live": False, "liveseg": -1,
+            "lm": "", "lip": "", "ws": 0, "fxcount": 2, "palcount": 2, "cpalcount": 0,
+            "maps": [{"id": 0}], "wifi": {"bssid": "", "rssi": -50, "signal": 100, "channel": 1},
+            "fs": {"u": 8, "t": 983, "pmt": 1}, "ndc": 0, "arch": "esp32", "core": "", "clock": 240,
+            "flash": 4, "lwip": 0, "freeheap": 200000, "uptime": 100, "time": "", "u": {},
+            "opt": 79, "brand": "WLED", "product": "FOSS", "mac": "aabbccddeeff", "ip": "",
+        }
+        self.pin = ""
+        self.locked = False
+        self.requests: list[tuple[str, dict, bytes]] = []
+        self.sockets: set[web.WebSocketResponse] = set()
+
+    async def handle(self, request: web.Request) -> web.StreamResponse:
+        path = request.path
+        if path == "/ws":
+            return await self.live(request)
+        body = await request.read()
+        self.requests.append((f"{request.method} {request.path_qs}", dict(request.headers), body))
+        headers = {"Access-Control-Allow-Origin": "*"}
+        if path.startswith("/json"):
+            if request.method == "POST":
+                self.update(await request.json())
+            what = path.removeprefix("/json").strip("/")
+            preset = {"m": 0, "p": {"0": [[0, 255, 0, 0], [255, 0, 0, 255]], "1": ["r"]}}
+            answers = {
+                "info": self.info, "state": self.state, "eff": ["Solid", "Blink"],
+                "effects": ["Solid", "Blink"], "pal": ["Default", "Random"],
+                "palettes": ["Default", "Random"], "fxdata": ["", "!,!;!,!;!;01"], "palx": preset,
+                "nodes": {"nodes": []}, "cfg": {"rev": [1, 0], "um": {}}, "pins": {"pins": []},
+            }
+            both = {"state": self.state, "info": self.info}
+            return web.json_response(answers.get(what, both), headers=headers)
+        if path == "/presets.json":
+            return web.json_response({"0": {}, "1": {"n": f"Preset of {self.info['name']}", "on": True}})
+        if path == "/skin.css":
+            return web.Response(text="", content_type="text/css")
+        if path == "/settings/s.js":
+            if self.locked and request.query["p"] != "0":
+                return web.Response(status=401, text="alert('PIN incorrect.');")
+            return web.Response(
+                text="function GetV(){var d=document;}//top.location", content_type="application/javascript"
+            )
+        if path.startswith("/settings") and request.method == "POST":
+            if self.locked:
+                self.locked = body.decode() != f"PIN={self.pin}"
+                return self.message("PIN accepted")
+            return self.message("Settings saved.", "RP")
+        if path == "/reset":
+            return self.message("Rebooting now...", "RP")
+        if path == "/upload":
+            return web.Response(text="File Uploaded!")
+        if path == "/edit" and "func" in request.query:
+            return web.json_response([{"name": "presets.json", "type": "file", "size": 10}])
+        if path == "/" or path == "/update":
+            return web.Response(
+                text=f"<html><head><title>own page</title></head><body>own {path}"
+                "<form action='./update'></form></body></html>", content_type="text/html",
+            )
+        return web.Response(status=404, text="not found")
+
+    def message(self, text: str, then: str = "") -> web.Response:
+        """WLED's msg.htm."""
+        return web.Response(content_type="text/html", text=(
+            '<html><head><title>WLED Message</title><script>function RS(){window.location="../settings"}'
+            f'function RP(){{top.location.href="../"}}</script></head><body><h2>{text}</h2>'
+            f"<script>setTimeout({then or 'Boolean'},1000)</script></body></html>"
+        ))
+
+    def update(self, change: dict) -> None:
+        self.state.update({key: change[key] for key in ("on", "bri") if key in change})
+
+    async def live(self, request: web.Request) -> web.WebSocketResponse:
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        self.sockets.add(socket)
+        await socket.send_json({"state": self.state, "info": self.info})
+        async for message in socket:
+            if message.type is WSMsgType.TEXT:
+                self.update(message.json())
+                await socket.send_json({"state": self.state, "info": self.info})
+            else:
+                await socket.send_bytes(message.data)
+        self.sockets.discard(socket)
+        return socket
+
+    def app(self) -> web.Application:
+        app = web.Application(client_max_size=4 * 1024**2)
+        app.router.add_route("*", "/{path:.*}", self.handle)
+        return app

@@ -1,0 +1,344 @@
+"""One WLED interface for every controller, inside Home Assistant.
+
+/                 the dropdown, with the selected controller below it
+/devices          the controllers, as JSON
+/d/<id>/...       WLED for one controller: pages come from ui/<firmware version>/,
+                  and everything else (JSON API, settings, WebSocket) from the controller
+"""
+
+import asyncio
+import functools
+import hashlib
+import html
+import json
+import logging
+import os
+import pathlib
+import re
+import time
+from urllib.parse import parse_qs, quote
+
+import aiohttp
+from aiohttp import WSMsgType, web
+from yarl import URL
+
+log = logging.getLogger("better_wled")
+
+HERE = pathlib.Path(__file__).parent
+UI = HERE / "ui"
+OPTIONS = pathlib.Path(os.environ.get("OPTIONS_FILE", "/data/options.json"))
+HA_WEBSOCKET = os.environ.get("HA_WEBSOCKET", "ws://supervisor/core/websocket")
+SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN")
+# Home Assistant checks who may open the app; only its Ingress proxy may talk to us.
+ALLOWED_CLIENTS = {"172.30.32.2", "127.0.0.1"}
+CONTROLLER_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError)
+
+# The same addresses the firmware uses. /update is left out: it always comes from the controller.
+PAGES = {
+    "": "index.htm",
+    "edit": "edit.htm",
+    "cpal.htm": "cpal.htm",
+    "pixelforge.htm": "pixelforge.htm",
+    "liveview": "liveview.htm",
+    "liveview2D": "liveview2D.htm",
+    "settings": "settings.htm",
+    **{
+        f"settings/{page}": f"settings_{page}.htm"
+        for page in ("wifi", "leds", "2D", "ui", "dmx", "sync", "time", "um", "sec", "pins")
+    },
+    **{
+        prefix + file: file
+        for prefix in ("", "settings/")
+        for file in ("style.css", "common.js")
+    },
+    "iro.js": "iro.js",
+    "omggif.js": "omggif.js",
+}
+CONTENT_TYPES = {".htm": "text/html", ".css": "text/css", ".js": "application/javascript"}
+
+# WLED assumes it owns the whole address and window. Correct the places where that breaks.
+REWRITES = [
+    # After saving, messages reload the top window, which would be all of Home Assistant.
+    (re.compile(r"\btop\.location"), "window.location"),
+    (re.compile(r"""(["'])\.\./"""), r"\1{base}/"),
+    (re.compile(r"""(["'](?:POST|GET)["'],\s*["'])/(upload|edit)(?=["'])"""), r"\1{base}/\2"),
+    (re.compile(r"""\b((?:src|href|action)=["']?)/(edit\?|settings)"""), r"\1{base}/\2"),
+    (re.compile(r"""(location\.href=["'])/dmxmap"""), r"\1{base}/dmxmap"),
+]
+# All controllers share one browser storage here (and Home Assistant's). Keep each one's cached
+# presets and palettes apart; the look of the interface stays shared.
+STORAGE_SHIM = """<script>(()=>{const s=window.localStorage,shared=["wledUiCfg","pcm"],
+k=n=>shared.includes(n)?n:"better-wled/%s/"+n;
+Object.defineProperty(window,"localStorage",{value:{getItem:n=>s.getItem(k(n)),
+setItem:(n,v)=>s.setItem(k(n),v),removeItem:n=>s.removeItem(k(n))}})})()</script>"""
+
+
+def rewrite(text: str, base: str, device_id: str, is_html: bool) -> str:
+    for pattern, replacement in REWRITES:
+        text = pattern.sub(replacement.replace("{base}", base), text)
+    if is_html:
+        text = re.sub(
+            r"<head[^>]*>", lambda m: m[0] + STORAGE_SHIM % device_id, text, count=1, flags=re.I
+        )
+    return text
+
+
+@functools.lru_cache(maxsize=1024)
+def bundled(version: str, file: str, base: str, device_id: str) -> tuple[str, str]:
+    """A page of the bundled interface, and its ETag."""
+    text = rewrite((UI / version / file).read_text(), base, device_id, file.endswith(".htm"))
+    return text, hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+class Device:
+    def __init__(self, name: str, host: str) -> None:
+        self.name = name
+        self.host = host
+        self.id = re.sub(r"[^A-Za-z0-9]+", "-", host).strip("-")
+        self._version = ""
+        self._checked = float("-inf")
+        self._lock = asyncio.Lock()
+
+    async def version(self, session: aiohttp.ClientSession) -> str:
+        """Firmware version, remembered briefly because one page load asks several times."""
+        async with self._lock:
+            if time.monotonic() - self._checked > 10:
+                async with session.get(
+                    f"http://{self.host}/json/info", timeout=aiohttp.ClientTimeout(total=8)
+                ) as response:
+                    response.raise_for_status()
+                    self._version = str((await response.json(content_type=None))["ver"])
+                self._checked = time.monotonic()
+            return self._version
+
+
+async def discover() -> list[tuple[str, str]]:
+    """Name and address of the controllers in Home Assistant's WLED integration."""
+    if not SUPERVISOR_TOKEN:
+        return []
+    async with (
+        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as session,
+        session.ws_connect(HA_WEBSOCKET, max_msg_size=0) as ws,
+    ):
+        await ws.receive_json()
+        await ws.send_json({"type": "auth", "access_token": SUPERVISOR_TOKEN})
+        if (await ws.receive_json())["type"] != "auth_ok":
+            raise ValueError("Home Assistant refused the connection")
+        await ws.send_json({"id": 1, "type": "config/device_registry/list"})
+        answer = await ws.receive_json()
+        if not answer.get("success"):
+            raise ValueError(f"Home Assistant did not list its devices: {answer.get('error')}")
+    found = []
+    for entry in answer["result"]:
+        host = (entry.get("configuration_url") or "").partition("://")[2].strip("/")
+        if host and any(identifier[0] == "wled" for identifier in entry["identifiers"]):
+            found.append((entry.get("name_by_user") or entry.get("name") or host, host))
+    return found
+
+
+async def refresh_devices(app: web.Application) -> None:
+    """Devices from the app's options, plus those Home Assistant knows."""
+    options = json.loads(OPTIONS.read_text()) if OPTIONS.exists() else {}
+    listed = [(entry["name"], entry["host"]) for entry in options.get("devices", [])]
+    try:
+        app["discovered"][:] = await discover()
+    except (*CONTROLLER_ERRORS, KeyError, TypeError) as err:
+        log.warning("Could not get controllers from Home Assistant: %r", err)
+    devices = {}
+    for name, host in listed + app["discovered"]:
+        if not re.fullmatch(r"[\w.-]+(:\d+)?", host):
+            log.warning("Ignoring %s: %r is not a host name or IP address", name, host)
+            continue
+        device = Device(name, host)
+        if device.id not in devices:  # the options come first, so their name wins
+            devices[device.id] = app["devices"].get(device.id, device)
+            devices[device.id].name = name
+    app["devices"].clear()
+    app["devices"].update(devices)
+
+
+def base_path(request: web.Request) -> str:
+    """Path under which the browser sees this app."""
+    path = request.headers.get("X-Ingress-Path", "")
+    return path if re.fullmatch(r"[\w/.-]*", path) else ""
+
+
+def problem(status: int, title: str, detail: str) -> web.Response:
+    return web.Response(
+        status=status,
+        content_type="text/html",
+        text=(HERE / "problem.html").read_text()
+        .replace("{title}", html.escape(title))
+        .replace("{detail}", html.escape(detail)),
+    )
+
+
+async def show_index(request: web.Request) -> web.Response:
+    return web.Response(
+        text=(HERE / "index.html").read_text(),
+        content_type="text/html",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+async def list_devices(request: web.Request) -> web.Response:
+    await refresh_devices(request.app)
+    devices = sorted(request.app["devices"].values(), key=lambda device: device.name.lower())
+    return web.json_response([{"id": device.id, "name": device.name} for device in devices])
+
+
+async def handle_device(request: web.Request) -> web.StreamResponse:
+    app = request.app
+    device = app["devices"].get(request.match_info["id"])
+    if device is None:
+        return problem(404, "Unknown controller", "It is no longer in the list.")
+    path = request.match_info["path"]
+    base = f"{base_path(request)}/d/{device.id}"
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        return await proxy_websocket(request, device, path)
+    try:
+        # /edit is a page without a query, and WLED's file API with one.
+        if path in PAGES and not (path == "edit" and request.query):
+            version = await device.version(app["http"])
+            if re.fullmatch(r"\d[\w.-]*", version) and (UI / version / PAGES[path]).is_file():
+                if request.method == "GET":
+                    return await serve_page(request, device, version, path, base)
+                form = parse_qs((await request.read()).decode(errors="replace"))
+                if form.keys() == {"PIN"}:
+                    # WLED answers a PIN with its own copy of the page; load ours instead.
+                    await proxy(request, device, path, base)
+                    raise web.HTTPSeeOther(f"{base}/{path}")
+        return await proxy(request, device, path, base)
+    except CONTROLLER_ERRORS as err:
+        log.warning("%s (%s): %s", device.name, device.host, str(err) or "timed out")
+        return problem(502, f"{device.name} is not responding", f"No answer from {device.host}.")
+
+
+async def serve_page(
+    request: web.Request, device: Device, version: str, path: str, base: str
+) -> web.Response:
+    file, status = PAGES[path], 200
+    if path == "edit" or (path.startswith("settings/") and file.endswith(".htm")):
+        # Only the controller knows whether its settings PIN has been entered.
+        async with request.app["http"].get(f"http://{device.host}/settings/s.js?p=10") as response:
+            if response.status == 401:
+                if path == "edit":
+                    return problem(401, "Settings are locked", "Enter the PIN in Config first.")
+                file, status = "pin.htm", 401
+    text, etag = bundled(version, file, base, device.id)
+    response = web.Response(
+        status=status, text=text, content_type=CONTENT_TYPES[pathlib.Path(file).suffix]
+    )
+    if status == 200:
+        response.headers["Cache-Control"] = "no-cache"
+        response.etag = etag
+        if any(tag.value == etag for tag in request.if_none_match or ()):
+            return web.Response(status=304, headers=response.headers)
+    response.enable_compression()
+    return response
+
+
+async def proxy(request: web.Request, device: Device, path: str, base: str) -> web.Response:
+    # request.query_string is decoded; WLED needs exactly what the browser sent.
+    query = request.rel_url.raw_query_string
+    url = URL(f"http://{device.host}/{quote(path)}" + (f"?{query}" if query else ""), encoded=True)
+    # Only what WLED needs. Home Assistant's cookies must not leave, and WLED would refuse
+    # changes that carry Home Assistant's Origin (Ingress has already authenticated the user).
+    headers = {
+        name: request.headers[name]
+        for name in ("Content-Type", "Accept", "If-None-Match", "Range")
+        if name in request.headers
+    }
+    # Read first: WLED's web server cannot receive a body of unknown length.
+    async with request.app["http"].request(
+        request.method,
+        url,
+        data=await request.read() or None,
+        headers=headers,
+        allow_redirects=False,
+    ) as upstream:
+        body = await upstream.read()
+        kept = {
+            name: upstream.headers[name]
+            for name in (
+                "Content-Type", "Content-Disposition", "Cache-Control", "ETag", "Retry-After",
+            )
+            if name in upstream.headers
+        }
+        if location := upstream.headers.get("Location"):
+            kept["Location"] = base + location if location.startswith("/") else location
+        content_type = upstream.content_type
+        # Pages the controller makes itself, such as "Settings saved", and its own interface
+        # when this app has none for its version. s.js holds settings: pass those on untouched.
+        if content_type == "text/html" or (path in PAGES and path.endswith(".js")):
+            text = body.decode("utf-8", errors="replace")
+            body = rewrite(text, base, device.id, content_type == "text/html").encode()
+        return web.Response(status=upstream.status, body=body, headers=kept)
+
+
+async def proxy_websocket(request: web.Request, device: Device, path: str) -> web.WebSocketResponse:
+    browser = web.WebSocketResponse(max_msg_size=0, heartbeat=30)
+    await browser.prepare(request)
+
+    async def forward(source, target) -> None:
+        async for message in source:
+            if message.type is WSMsgType.TEXT:
+                await target.send_str(message.data)
+            elif message.type is WSMsgType.BINARY:
+                await target.send_bytes(message.data)
+
+    try:
+        async with request.app["ws"].ws_connect(
+            f"http://{device.host}/{path}", max_msg_size=0
+        ) as controller:
+            tasks = [
+                asyncio.create_task(forward(browser, controller)),
+                asyncio.create_task(forward(controller, browser)),
+            ]
+            try:
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+    except CONTROLLER_ERRORS as err:
+        log.info("Live connection to %s failed: %r", device.name, err)
+    await browser.close()
+    return browser
+
+
+@web.middleware
+async def only_ingress(request: web.Request, handler) -> web.StreamResponse:
+    if request.remote not in ALLOWED_CLIENTS:
+        raise web.HTTPForbidden
+    return await handler(request)
+
+
+async def sessions(app: web.Application):
+    # Controllers handle few connections. Live connections are counted separately, so that open
+    # browser tabs cannot use them all up.
+    async with (
+        aiohttp.ClientSession(
+            connector=aiohttp.TCPConnector(limit_per_host=3, force_close=True),
+            timeout=aiohttp.ClientTimeout(total=120, sock_connect=8),
+        ) as app["http"],
+        aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(sock_connect=8)) as app["ws"],
+    ):
+        await refresh_devices(app)
+        log.info("Controllers: %s", ", ".join(d.name for d in app["devices"].values()) or "none")
+        yield
+
+
+def create_app() -> web.Application:
+    app = web.Application(middlewares=[only_ingress], client_max_size=16 * 1024**2)
+    app["devices"], app["discovered"] = {}, []
+    app.cleanup_ctx.append(sessions)
+    app.router.add_get("/", show_index)
+    app.router.add_get("/devices", list_devices)
+    app.router.add_route("*", "/d/{id}/{path:.*}", handle_device)
+    return app
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
+    web.run_app(create_app(), port=int(os.environ.get("PORT", "8099")), access_log=None)
