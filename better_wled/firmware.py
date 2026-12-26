@@ -431,7 +431,7 @@ class Firmware:
             f"http://{host}/json/info", timeout=aiohttp.ClientTimeout(total=5)
         ) as response:
             response.raise_for_status()
-            return await response.json(content_type=None)
+            return sync.loads(await response.read())
 
     def link(self, controllers: list[dict]) -> None:
         """Recognize a device installed over USB by its name once it is on the network."""
@@ -639,7 +639,11 @@ class Firmware:
             await self.check_accepts(controller["host"], chip)  # before the long build
             await self.backup(job, controller)
             job.step = "Saving the configuration in Home Assistant"
-            await self.sync.keep(job.device, controller["host"])
+            try:
+                await self.sync.keep(job.device, controller["host"])
+            except NETWORK_ERRORS as err:
+                raise Failed(f"The configuration could not be read from the controller ({err or 'timed out'}), "
+                             "so nothing was changed. Try again.") from err
         device = dict(self.data["devices"][job.device])
         tag = self.data["release"]["tag"]
         image = self.image(job.device)
@@ -817,7 +821,7 @@ class Firmware:
             raise Failed(f"This firmware is for {chip}, but the controller is {actual}.")
         async with self.app["http"].get(f"http://{host}/update") as response:
             if response.status != 200:
-                raise Failed(f"The controller refuses updates: {plain(await response.text())}")
+                raise Failed(f"The controller refuses updates: {plain(await response.text(errors='replace'))}")
         if answer := await self.ask_trust(host):
             self.key_for(answer)
         return info
@@ -850,7 +854,7 @@ class Firmware:
                 f"http://{host}/update", params=query, data=form,
                 timeout=aiohttp.ClientTimeout(total=300, sock_connect=8),
             ) as response:
-                answer = plain(await response.text())
+                answer = plain(await response.text(errors="replace"))
                 if "local subnet" in answer:
                     raise Failed(
                         "The controller only accepts updates from its own network. Open it at its own "
@@ -897,7 +901,7 @@ class Firmware:
             if response.status == 401:
                 raise Failed("The controller is locked with a PIN. Enter it in its Config first.")
             response.raise_for_status()
-            names = [entry["name"].lstrip("/") for entry in await response.json(content_type=None)
+            names = [entry["name"].lstrip("/") for entry in sync.loads(await response.read())
                      if entry.get("type", "file") == "file"]
         for name in {*names, "cfg.json", "presets.json"}:
             if not re.fullmatch(r"[\w. -]+", name) or name == "wsec.json":
@@ -907,7 +911,11 @@ class Firmware:
                     files[name] = await response.read()
         if "cfg.json" not in files:
             raise Failed("The controller did not hand over its settings, so nothing was changed.")
-        json.loads(files["cfg.json"])
+        try:
+            sync.loads(files["cfg.json"])
+        except ValueError as err:
+            raise Failed(f"The controller's settings file is damaged ({err}), so nothing was changed. Save any page "
+                         "in its Config, which writes the file again, then try once more.") from None
 
         job.step = "Backing up the firmware"
         firmware = await self.current_firmware(job.device, controller, info)
@@ -948,11 +956,11 @@ class Firmware:
         session = self.app["http"]
         async with session.get(f"http://{host}/json/cfg") as response:
             response.raise_for_status()
-            simple = (await response.json(content_type=None)).get("id", {}).get("sui")
+            simple = sync.loads(await response.read()).get("id", {}).get("sui")
         form = {"DS": info["name"], **({"SU": "on"} if simple else {})}
         async with session.post(f"http://{host}/settings/ui", data=form) as response:
             if response.status != 200:
-                raise Failed(f"The controller did not save its settings: {plain(await response.text())}")
+                raise Failed(f"The controller did not save its settings: {plain(await response.text(errors='replace'))}")
         for _ in range(10):  # it does so a moment later
             await asyncio.sleep(1)
             async with session.get(f"http://{host}/cfg.json", params={"download": ""}) as response:
@@ -1013,7 +1021,7 @@ class Firmware:
         if device_id in self.data["devices"] and "cfg.json" in files:
             # First here, or the controller would get the present configuration back when it restarts.
             kept = {name: content for name, content in files.items() if sync.own_file(name)}
-            kept["cfg.json"] = sync.shared_settings(json.loads(files["cfg.json"]))
+            kept["cfg.json"] = sync.shared_settings(sync.loads(files["cfg.json"], exact=True))
             async with self.sync.lock:
                 self.sync.restoring.add(device_id)
                 await asyncio.to_thread(self.sync.store.save, device_id, about["mac"], kept)
@@ -1034,7 +1042,7 @@ class Firmware:
             form.add_field("data", io.BytesIO(files[name]), filename=name)
             async with self.app["http"].post(f"http://{host}/upload", data=form) as response:
                 if response.status != 200:
-                    raise Failed(f"The controller refused {name}: {plain(await response.text())}")
+                    raise Failed(f"The controller refused {name}: {plain(await response.text(errors='replace'))}")
         after = await self.restarted(job, host, before)
         job.step = f"Restored. Running WLED {after['ver']}" + (
             "" if firmware else ". The backup has no firmware, so that did not change"
@@ -1080,7 +1088,7 @@ class Firmware:
         if wifi_needed:
             try:
                 async with self.app["http"].get(f"http://{device.host}/json/cfg") as response:
-                    ssid = (await response.json(content_type=None))["nw"]["ins"][0]["ssid"]
+                    ssid = sync.loads(await response.read())["nw"]["ins"][0]["ssid"]
             except (*NETWORK_ERRORS, IndexError, TypeError):
                 ssid = ""
         return {

@@ -125,7 +125,7 @@ class Device:
                     f"http://{self.host}/json/info", timeout=aiohttp.ClientTimeout(total=8)
                 ) as response:
                     response.raise_for_status()
-                    info = await response.json(content_type=None)
+                    info = firmware.sync.loads(await response.read())
                     self._version = str(info["ver"])
                     self.ours = str(info.get("repo", "")).lower() == firmware.OWN_BUILD
                 self._checked = time.monotonic()

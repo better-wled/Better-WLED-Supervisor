@@ -299,6 +299,44 @@ class SyncTest(test_firmware.Base):
         index = self.sync.store.index("one")
         self.assertEqual(index["files"]["presets.json"]["sha"], first["files"]["presets.json"]["sha"])
 
+    async def test_bytes_that_are_not_text(self):
+        """WLED accepts any byte in a name, and answers with it."""
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        self.trust_known(self.firmware)
+        await self.post("wifi", WIFI)
+        settings = b'{"id":{"name":"Fire\xffplace \xc3\xa9","inv":"a\x01"},"hw":{"led":{"ins":[{"pin":[16]}]}}'
+        self.wled.raw_config = settings + b',"nw":{"ins":[{"ssid":"\xff"}]}}'
+        self.wled.files["cfg.json"] = self.wled.raw_config
+        await self.post("update/one")
+        job = await self.finished("one")
+        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running WLED 16.1.0"))
+        index = self.sync.store.index("one")
+        kept = self.sync.store.file("one", index["files"]["cfg.json"]["sha"])
+        self.assertEqual(kept, settings.replace(b"\x01", b"\\u0001") + b"}")
+        # Through the code in the firmware, and through a backup.
+        self.assertEqual((await self.boot())[0], "home")
+        self.assertEqual(self.stored("cfg.json"), kept)
+        await asyncio.gather(*self.sync.timers.values())
+        [backup] = (await self.state())["backups"]
+        with unittest.mock.patch.object(self.sync, "changed"):
+            await self.post(f"restore/{backup['id']}")
+            self.assertEqual((await self.finished("one"))["state"], "done")
+        self.assertEqual(self.wled.files["cfg.json"], self.wled.raw_config)
+        self.assertEqual(self.sync.store.file("one", self.sync.store.index("one")["files"]["cfg.json"]["sha"]), kept)
+
+    async def test_name_that_is_not_text(self):
+        self.assertEqual(sync.loads(b'{"name":"a\xff"}')["name"], "a\ufffd")
+        firmware.my_config(firmware.clean_device(device(name=sync.loads(b'"a\xff"')), {}), WIFI)
+
+    async def test_damaged_settings(self):
+        await self.post("wifi", WIFI)
+        self.wled.files["cfg.json"] = b'{"id":{"name":"x\xff\xff\xff'
+        await self.post("update/one")
+        job = await self.finished("one")
+        self.assertEqual(job["state"], "failed")
+        self.assertIn("settings file is damaged", job["step"])
+        self.assertFalse([r for r in self.wled.requests if r[0] == "POST /update"])
+
     async def test_address(self):
         await self.post("wifi", WIFI)
         self.firmware.data["detected"] = ""

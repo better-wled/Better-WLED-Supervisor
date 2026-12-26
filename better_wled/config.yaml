@@ -1,5 +1,5 @@
 name: Better WLED
-version: "1.6.1"
+version: "1.6.2"
 slug: better_wled
 description: One WLED interface for all your controllers, with a firmware builder
 url: https://github.com/better-wled/Better-WLED-Supervisor

@@ -82,6 +82,8 @@ class FakeWLED:
                 "nodes": {"nodes": []}, "pins": {"pins": []},
             }
             answers["cfg"] = self.config
+            if what == "cfg" and self.raw_config:
+                return web.Response(body=self.raw_config, content_type="application/json")
             both = {"state": self.state, "info": self.info}
             return web.json_response(answers.get(what, both), headers=headers)
         if path[1:] in self.files:
@@ -156,6 +158,7 @@ class FakeWLED:
 
     config = {"rev": [1, 0], "id": {"sui": True}, "um": {}, "nw": {"ins": [{"ssid": "Home"}]},
               "hw": {"led": {"ins": [{"pin": [16], "len": 60}]}}}
+    raw_config = b""  # instead of config, for bytes that are not text
     syncs = True  # its firmware gets the configuration from Home Assistant
     known_keys = ()  # what tests look for in a firmware file
 

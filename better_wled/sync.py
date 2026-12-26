@@ -41,13 +41,25 @@ def own_file(name: str) -> bool:
     return bool(re.fullmatch(r"[\w. -]{1,38}", name)) and not re.match(r"(wsec|cfg)\.json$|bkp\.|rst\.|better\.", name)
 
 
+def loads(content: bytes, exact: bool = False):
+    """JSON from a controller. WLED does not check that names are valid text, so any byte may be in it.
+
+    With exact, such bytes survive when dumps() writes them again; without, they become a \ufffd.
+    """
+    return json.loads(content.decode("utf-8", "surrogateescape" if exact else "replace"), strict=False)
+
+
+def dumps(data) -> bytes:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8", "surrogateescape")
+
+
 def shared_settings(settings: dict) -> bytes:
     kept = {key: value for key, value in settings.items() if key not in NETWORK}
-    return json.dumps(kept, ensure_ascii=False, separators=(",", ":")).encode()
+    return dumps(kept)
 
 
 def outputs(settings: bytes) -> list:
-    return ((json.loads(settings).get("hw") or {}).get("led") or {}).get("ins") or []
+    return ((loads(settings).get("hw") or {}).get("led") or {}).get("ins") or []
 
 
 class Store:
@@ -200,13 +212,13 @@ class Sync:
         session = self.app["http"]
         async with session.get(f"http://{host}/json/cfg") as response:
             response.raise_for_status()
-            settings = await response.json(content_type=None)
+            settings = loads(await response.read(), exact=True)
         if not isinstance(settings.get("hw"), dict) or "led" not in settings["hw"]:
             raise ValueError("incomplete settings")
         files = {"cfg.json": shared_settings(settings)}
         async with session.get(f"http://{host}/edit?func=list&path=/&list=/") as response:
             response.raise_for_status()
-            names = [entry["name"].lstrip("/") for entry in await response.json(content_type=None)
+            names = [entry["name"].lstrip("/") for entry in loads(await response.read())
                      if entry.get("type", "file") == "file"]
         for name in sorted(filter(own_file, names))[:MAX_FILES - 1]:
             async with session.get(f"http://{host}/{name}", params={"download": ""}) as response:
@@ -214,7 +226,7 @@ class Sync:
                     raise ValueError(f"could not read {name}")
                 content = await response.read()
                 if name.endswith(".json"):
-                    json.loads(content)  # not while it is being written
+                    loads(content)  # not while it is being written
                 files[name] = content
         return files
 

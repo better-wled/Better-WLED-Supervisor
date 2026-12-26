@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.6.2
+
+- Fixed: backing up and installing failed with "UnicodeDecodeError" if a name or other setting on the
+  controller contained a character that is not valid text. It is now kept exactly as it is
+- A damaged settings file is reported as such
+
 ## 1.6.1
 
 - **Install Better WLED** is now always in the list of controllers, while you view a controller that runs the regular
