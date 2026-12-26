@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.5
+
+- The logo on the Info page has a yellow "Better" banner across its top right corner, instead of the plaster
+
 ## 1.6.4
 
 - WLED's Info page shows when a controller runs Better WLED: the version ends in "-better", the name of
