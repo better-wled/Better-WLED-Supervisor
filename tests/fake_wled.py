@@ -75,7 +75,7 @@ class FakeWLED:
                 "palettes": ["Default", "Random"], "fxdata": ["", "!,!;!,!;!;01"], "palx": preset,
                 "nodes": {"nodes": []}, "pins": {"pins": []},
             }
-            answers["cfg"] = {"rev": [1, 0], "um": {}, "nw": {"ins": [{"ssid": "Home"}]}}
+            answers["cfg"] = self.config
             both = {"state": self.state, "info": self.info}
             return web.json_response(answers.get(what, both), headers=headers)
         if path[1:] in self.files:
@@ -92,6 +92,7 @@ class FakeWLED:
             if self.locked:
                 self.locked = body.decode() != f"PIN={self.pin}"
                 return self.message("PIN accepted")
+            self.files.setdefault("cfg.json", json.dumps(self.config).encode())
             return self.message("Settings saved.", "RP")
         if path == "/reset":
             return self.message("Rebooting now...", "RP")
@@ -141,6 +142,8 @@ class FakeWLED:
             )
         return web.Response(status=404, text="not found")
 
+    config = {"rev": [1, 0], "id": {"sui": True}, "um": {}, "nw": {"ins": [{"ssid": "Home"}]},
+              "hw": {"led": {"ins": [{"pin": [16], "len": 60}]}}}
     known_keys = ()  # what tests look for in a firmware file
 
     def signed(self, request: web.Request, body: bytes) -> bool:

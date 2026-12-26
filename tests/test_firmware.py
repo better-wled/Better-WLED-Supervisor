@@ -51,8 +51,13 @@ static void createEditHandler();
   // ESP32 bootloader update endpoint
       if (request->hasArg("revert") && isRequestFromLocalClient(request, true)) {
 """,
-    "wled.cpp": "  if (aOtaEnabled) ArduinoOTA.begin();\n",
+    "wled.cpp": """#include "wled.h"
+  multiWiFi.push_back(WiFiConfig(CLIENT_SSID,CLIENT_PASS)); // initialise vector with default WiFi
+
+  if (aOtaEnabled) ArduinoOTA.begin();
+""",
 }
+ADDRESS = {"ip": "192.168.1.50", "gateway": "192.168.1.1", "subnet": "255.255.255.0"}
 NPM = """#!/bin/sh
 [ "$1" = run ] && cat wled00/pages.h wled00/data/index.htm > wled00/html_ui.h
 exit 0
@@ -77,7 +82,7 @@ WIFI = {"ssid": 'My "Wi-Fi" é', "password": "pass\\word?!"}
 
 
 def device(**changes):
-    return {"name": "Desk", "board": "esp32dev", "outputs": [], **changes}
+    return {"name": "Desk", "board": "esp32dev", **changes}
 
 
 def write_sources(folder: pathlib.Path) -> None:
@@ -203,9 +208,34 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         await self.post("check")
         self.assertEqual(await self.offer(), {})
 
+    async def test_static_ip_is_used_once(self):
+        one = await self.post("save", device(**ADDRESS))
+        self.assertIn("static IP", await self.post("save", device(name="Two", **ADDRESS), status=400))
+        await self.post(f"save/{one}", device(**ADDRESS))
+        self.assertEqual((await self.state())["devices"][0]["ip"], ADDRESS["ip"])
+
+    async def test_controller_that_never_saved_keeps_what_was_built_in(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        one = await self.add_existing()
+        self.trust_known(self.client.app["firmware"])
+        del self.wled.files["cfg.json"]
+        await self.post(f"update/{one}")
+        self.assertEqual((await self.finished(one))["state"], "done")
+        names = [r[0] for r in self.wled.requests]
+        self.assertLess(names.index("POST /settings/ui"), names.index("POST /update"))
+        saved = next(r[2] for r in self.wled.requests if r[0] == "POST /settings/ui")
+        self.assertEqual(saved, b"DS=Desk&SU=on")
+        self.assertIn(b'"pin": [16]', self.wled.files["cfg.json"])
+        [backup] = (await self.state())["backups"]
+        data = await (await self.client.get(f"/firmware/backups/{backup['id']}.zip")).read()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            self.assertIn("files/cfg.json", archive.namelist())
+
     async def test_no_update_without_a_backup(self):
         one = await self.add_existing()
         del self.wled.files["cfg.json"]
+        self.wled.locked, self.wled.pin = True, "1234"
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
         await self.post(f"update/{one}")
         self.assertIn("settings", (await self.finished(one))["step"])
         self.assertFalse(any(r[0] == "POST /update" for r in self.wled.requests))
@@ -294,13 +324,11 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
         for changes in (
             {"board": "esp32dev]\n[env:x"}, {"name": "a\nb"}, {"name": ""}, {"name": "x" * 33},
             {"usermods": "x\n!id\n;"}, {"defines": "A=$(id)"}, {"defines": "A=\"b\""},
-            {"defines": "CLIENT_SSID=1"}, {"hostname": "a.b"}, {"button": "99"}, {"button": "x"},
-            {"ap_password": "short"}, {"milliamps": 100},
-            {"outputs": [{"type": "nope", "pins": "1", "count": 1}]},
-            {"outputs": [{"type": "APA102", "pins": "1", "count": 1}]},
-            {"outputs": [{"type": "WS2812_RGB", "pins": "1", "count": 0}]},
-            {"outputs": [{"type": "WS2812_RGB", "pins": "1", "count": 1}] * 2},
-            {"outputs": ["x"]},
+            {"defines": "CLIENT_SSID=1"}, {"hostname": "a.b"}, {"ap_password": "short"},
+            {"ip": "192.168.1.50"}, {**ADDRESS, "ip": "192.168.1.300"}, {**ADDRESS, "ip": "1);x("},
+            {**ADDRESS, "gateway": "192.168.2.1"}, {**ADDRESS, "gateway": "192.168.1.50"},
+            {**ADDRESS, "ip": "192.168.1.255"}, {**ADDRESS, "subnet": "255.0.255.0"},
+            {**ADDRESS, "subnet": "0.0.0.255"}, {**ADDRESS, "dns": "router"}, {**ADDRESS, "ip": ["x"]},
         ):
             with self.subTest(changes):
                 self.assertTrue(await self.post("save", device(**changes), status=400))
@@ -311,18 +339,25 @@ class FirmwareTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_parameters(self):
         clean = firmware.clean_device(device(
-            hostname="Desk-1", milliamps="3000", button="-1", relay=12, usermods="Temperature, multi_relay",
+            **ADDRESS, hostname="Desk-1", usermods="Temperature, multi_relay",
             defines="-D WLED_DISABLE_ALEXA\nA=4", ap_password="12345678",
-            outputs=[{"type": "WS2812_RGB", "pins": "16", "count": "60"}, {"type": "APA102", "pins": "1, 2", "count": 5}],
+            outputs=[{"type": "WS2812_RGB", "pins": "16", "count": "60"}], milliamps="3000", relay=12,
         ), {})
         header = firmware.my_config(clean, WIFI)
         for line in (
-            "LED_TYPES TYPE_WS2812_RGB,TYPE_APA102", "DATA_PINS 16,1,2", "PIXEL_COUNTS 60,5", "BTNPIN -1",
-            "RLYPIN 12", 'MDNS_NAME "desk-1"', "ABL_MILLIAMPS_DEFAULT 3000", 'WLED_AP_PASS "12345678"',
+            "BETTER_IP 192,168,1,50", "BETTER_GATEWAY 192,168,1,1", "BETTER_SUBNET 255,255,255,0",
+            "BETTER_DNS 8,8,8,8", 'MDNS_NAME "desk-1"', 'WLED_AP_PASS "12345678"',
             'WLED_AP_SSID "Desk"',
         ):
             self.assertIn(f"#define {line}\n", header)
-        self.assertNotIn("IRPIN", header)
+        # LEDs and pins are WLED's own settings, also for devices saved by earlier versions of the app.
+        old = {key: value for key, value in clean.items() if key not in ADDRESS and key != "dns"}
+        old.update(outputs=[{"type": "WS2812_RGB", "pins": "16", "count": 60}], milliamps=3000, relay=12)
+        for text in (header, firmware.my_config(old, WIFI)):
+            for macro in ("LED_TYPES", "DATA_PINS", "PIXEL_COUNTS", "ABL_", "BTNPIN", "RLYPIN", "IRPIN"):
+                self.assertNotIn(macro, text)
+        self.assertNotIn("BETTER_IP", firmware.my_config(old, WIFI))
+        self.assertNotIn("BETTER_IP", firmware.my_config(firmware.clean_device(device(ip="0.0.0.0"), {}), WIFI))
         self.assertEqual(firmware.override_ini(clean), (
             "[env:better_esp32dev]\nextends = env:esp32dev\n"
             "build_flags = ${env:esp32dev.build_flags}\n  -D WLED_DISABLE_ALEXA\n  -D A=4\n"

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- LED outputs, pins and the current limit are no longer built into the firmware. Set them in WLED, under
+  **Config > LED & Hardware**. LED settings you entered here for a device that is not installed yet are not used
+- A static IP, gateway, subnet mask and DNS server can be built in, next to the name, network address and WiFi
+- Controllers on which nothing was ever saved can now be backed up and updated. They first save what
+  they are using, so LEDs that were built in before are kept
+
 ## 1.4.0
 
 - Firmware from this app no longer contains WLED's web pages, which saves about 105 KB on the

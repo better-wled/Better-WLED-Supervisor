@@ -28,7 +28,7 @@ Configuration tab.
 
 **+ New Device**, at the end of the list of controllers, builds WLED on your own Home Assistant machine:
 
-- **New device:** enter your Wi-Fi once, add a device, choose its board and LEDs, and build. Then plug
+- **New device:** enter your Wi-Fi once, add a device, choose its board, and build. Then plug
   it into your computer and choose **Install over USB**. It connects to your Wi-Fi by itself.
 - **Updates:** when WLED releases a new version, the app offers it. **Update** builds it with your
   settings and sends it to the controller over the network. Controllers you already have can be added
@@ -38,8 +38,8 @@ Configuration tab.
   exported.
 - **Small firmware:** WLED's web pages are left out, because this app shows them. That saves about 105 KB
   on the controller, which keeps one small page for WiFi setup.
-- **Your settings:** LED outputs, pins, current limit, names, hotspot password, usermods and any other
-  WLED build option. A controller that is already set up keeps its own settings when it is updated.
+- **Your settings:** name, network address, WiFi, static IP, hotspot password, usermods and any other
+  WLED build option. LEDs and pins are not built in; set them in WLED itself. A controller that is already set up keeps its own settings when it is updated.
 
 What you need:
 

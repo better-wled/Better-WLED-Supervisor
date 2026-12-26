@@ -15,6 +15,7 @@ import dataclasses
 import datetime
 import hashlib
 import io
+import ipaddress
 import json
 import logging
 import os
@@ -51,15 +52,6 @@ CHIPS = {0: "ESP32", 2: "ESP32-S2", 5: "ESP32-C3", 9: "ESP32-S3"}
 TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
 
-LED_TYPES = {
-    "WS2812_RGB": 1, "SK6812_RGBW": 1, "WS2811_400KHZ": 1, "TM1814": 1, "WS2805": 1, "FW1906": 1,
-    "UCS8903": 1, "UCS8904": 1, "APA106": 1, "TM1829": 1, "TM1914": 1, "SM16825": 1, "GS8608": 1,
-    "WS2812_WWA": 1, "WS2812_1CH_X3": 1,
-    "WS2801": 2, "APA102": 2, "LPD8806": 2, "P9813": 2, "LPD6803": 2,
-    "ONOFF": 1, "ANALOG_1CH": 1, "ANALOG_2CH": 2, "ANALOG_3CH": 3, "ANALOG_4CH": 4, "ANALOG_5CH": 5,
-}
-
-
 class Invalid(Exception):
     """Something the user entered cannot be used."""
 
@@ -85,16 +77,33 @@ def text(data: dict, key: str, label: str, low: int, high: int) -> str:
     return value
 
 
-def number(value, label: str, low: int, high: int) -> int | None:
-    if value in (None, ""):
-        return None
+def clean_network(data: dict) -> dict:
+    """A fixed address, or empty values for DHCP. WLED only uses it together with a gateway."""
+    found = {}
+    for key, label, default in (
+        ("ip", "Static IP", "0.0.0.0"), ("gateway", "Static gateway", "0.0.0.0"),
+        ("subnet", "Static subnet mask", "255.255.255.0"), ("dns", "DNS server address", "8.8.8.8"),
+    ):
+        try:
+            found[key] = ipaddress.IPv4Address(str(data.get(key) or default).strip())
+        except ValueError:
+            raise Invalid(f"{label} is not a valid address.") from None
+    if not int(found["ip"]):
+        return dict.fromkeys(found, "")
+    if not int(found["gateway"]):
+        raise Invalid("Enter the gateway for the static IP. It is usually your router's address.")
     try:
-        value = int(value)
-    except (TypeError, ValueError):
-        raise Invalid(f"{label} must be a whole number.") from None
-    if not low <= value <= high:
-        raise Invalid(f"{label} must be between {low} and {high}.")
-    return value
+        network = ipaddress.IPv4Network(f"{found['ip']}/{found['subnet']}", strict=False)
+    except ValueError:
+        raise Invalid("Static subnet mask is not a valid mask.") from None
+    # IPv4Network also reads masks like 0.0.0.255, the other way round.
+    if network.netmask != found["subnet"] or not 1 <= network.prefixlen <= 30:
+        raise Invalid("Static subnet mask is not a valid mask.")
+    if found["ip"] in (network.network_address, network.broadcast_address):
+        raise Invalid("Static IP cannot be the first or last address of its network.")
+    if found["gateway"] not in network or found["gateway"] == found["ip"]:
+        raise Invalid("Static gateway must be another address in the same network as the static IP.")
+    return {key: str(value) for key, value in found.items()}
 
 
 def clean_wifi(data: dict, old: dict) -> dict:
@@ -120,26 +129,6 @@ def clean_device(data: dict, old: dict) -> dict:
     if hostname and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", hostname):
         raise Invalid("Network address can only have letters, digits and hyphens.")
 
-    outputs = []
-    for index, output in enumerate(data.get("outputs") or [], 1):
-        kind = output.get("type")
-        if kind not in LED_TYPES:
-            raise Invalid(f"Choose an LED type for output {index}.")
-        pins = [p for p in re.split(r"[\s,]+", str(output.get("pins", ""))) if p]
-        pins = [number(pin, f"Pin of output {index}", 0, 48) for pin in pins]
-        if len(pins) != LED_TYPES[kind]:
-            needed = LED_TYPES[kind]
-            raise Invalid(f"Output {index} needs " + (
-                "one pin." if needed == 1 else f"{needed} pins, separated by commas."
-            ))
-        count = number(output.get("count"), f"LED count of output {index}", 1, 8192)
-        if count is None:
-            raise Invalid(f"Enter the LED count of output {index}.")
-        outputs.append({"type": kind, "pins": ",".join(map(str, pins)), "count": count})
-    used = [pin for output in outputs for pin in output["pins"].split(",")]
-    if len(used) != len(set(used)):
-        raise Invalid("Two LED outputs use the same pin.")
-
     usermods = data.get("usermods") or ""
     if not isinstance(usermods, str) or not re.fullmatch(r"[\w\s,+-]*", usermods):
         raise Invalid("Usermods must be names from WLED's usermods folder.")
@@ -154,10 +143,6 @@ def clean_device(data: dict, old: dict) -> dict:
     if any(re.match(r"(CLIENT_|WLED_RELEASE_NAME|WLED_OTA_PASS|WLED_USE_MY_CONFIG)", d) for d in defines):
         raise Invalid("Wi-Fi, release name and update password cannot be set as build options.")
 
-    milliamps = number(data.get("milliamps"), "Current limit", 0, 65000)
-    if milliamps and milliamps < 250:
-        raise Invalid("Current limit must be 0 (off) or at least 250 mA.")
-
     ap_password = text(data, "ap_password", "Hotspot password", 8, 63)
     if not ap_password and not data.get("clear_ap_password"):
         ap_password = old.get("ap_password", "")
@@ -166,11 +151,7 @@ def clean_device(data: dict, old: dict) -> dict:
         "name": name,
         "board": board,
         "hostname": hostname,
-        "outputs": outputs,
-        "milliamps": milliamps,
-        "button": number(data.get("button"), "Button pin", -1, 48),
-        "relay": number(data.get("relay"), "Relay pin", -1, 48),
-        "infrared": number(data.get("infrared"), "Infrared pin", -1, 48),
+        **clean_network(data),
         "ap_password": ap_password,
         "usermods": " ".join(re.split(r"[\s,]+", usermods)).strip(),
         "defines": "\n".join(defines),
@@ -201,6 +182,15 @@ DEFAULTS = (
      r"#if (?:false && )?defined\(ARDUINO_ARCH_ESP32\) && !defined\(WLED_DISABLE_OTA\)(\n  // ESP32 bootloader)",
      r"#if false && defined(ARDUINO_ARCH_ESP32) && !defined(WLED_DISABLE_OTA)\1"),
     ("wled00/wled_server.cpp", r'if \((?:false && )?request->hasArg\("revert"\)', 'if (false && request->hasArg("revert")'),
+    # WLED has no build option for a fixed address. This runs before the settings are read, so those win.
+    ("wled00/wled.cpp",
+     r"(\n  multiWiFi\.push_back\(WiFiConfig\(CLIENT_SSID, ?CLIENT_PASS\)\);.*\n)(?:#ifdef BETTER_IP\n(?:  .*\n)+#endif\n)?",
+     r"\1#ifdef BETTER_IP\n"
+     "  multiWiFi[0].staticIP = IPAddress(BETTER_IP);\n"
+     "  multiWiFi[0].staticGW = IPAddress(BETTER_GATEWAY);\n"
+     "  multiWiFi[0].staticSN = IPAddress(BETTER_SUBNET);\n"
+     "  dnsAddress = IPAddress(BETTER_DNS);\n"
+     "#endif\n"),
     ("wled00/wled.cpp", r"if \((?:false && )?aOtaEnabled\) ArduinoOTA.begin", "if (false && aOtaEnabled) ArduinoOTA.begin"),
 )
 TRUST_CODE = {
@@ -250,16 +240,11 @@ def my_config(device: dict, wifi: dict) -> str:
     }
     if device["hostname"]:
         defines["MDNS_NAME"] = c_string(device["hostname"])
-    if outputs := device["outputs"]:
-        defines["LED_TYPES"] = ",".join(f"TYPE_{output['type']}" for output in outputs)
-        defines["DATA_PINS"] = ",".join(output["pins"] for output in outputs)
-        defines["PIXEL_COUNTS"] = ",".join(str(output["count"]) for output in outputs)
-    for key, macro in (
-        ("milliamps", "ABL_MILLIAMPS_DEFAULT"), ("button", "BTNPIN"),
-        ("relay", "RLYPIN"), ("infrared", "IRPIN"),
-    ):
-        if device[key] is not None:
-            defines[macro] = str(device[key])
+    if device.get("ip"):  # absent in devices saved by versions before 1.5
+        for key, macro in (
+            ("ip", "BETTER_IP"), ("gateway", "BETTER_GATEWAY"), ("subnet", "BETTER_SUBNET"), ("dns", "BETTER_DNS"),
+        ):
+            defines[macro] = device[key].replace(".", ",")
     if device["ap_password"]:
         defines["WLED_AP_SSID"] = defines["SERVERNAME"]
         defines["WLED_AP_PASS"] = c_string(device["ap_password"])
@@ -541,7 +526,6 @@ class Firmware:
         return {
             "version": tag.removeprefix("v"),
             "boards": release.get("boards", []),
-            "led_types": LED_TYPES,
             "check_error": self.check_error,
             "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
             "devices": sorted(devices, key=lambda device: device["name"].lower()),
@@ -864,6 +848,9 @@ class Firmware:
         info = await self.info(host)
         session = self.app["http"]
         files = {}
+        async with session.get(f"http://{host}/cfg.json", params={"download": ""}) as response:
+            if response.status == 404:
+                await self.write_settings(host, info)
         # Old versions know "list", newer ones "func".
         async with session.get(f"http://{host}/edit?func=list&path=/&list=/") as response:
             if response.status == 401:
@@ -910,6 +897,26 @@ class Firmware:
             "Backup of settings and presets saved. This firmware is not an official one, "
             "so it could not be included"
         )
+
+    async def write_settings(self, host: str, info: dict) -> None:
+        """WLED has no settings file until something is saved, and runs on what its firmware contains.
+
+        That would be lost with the next firmware, such as LEDs that were built in. Saving the User
+        Interface page with its present values makes WLED write down everything it uses now.
+        """
+        session = self.app["http"]
+        async with session.get(f"http://{host}/json/cfg") as response:
+            response.raise_for_status()
+            simple = (await response.json(content_type=None)).get("id", {}).get("sui")
+        form = {"DS": info["name"], **({"SU": "on"} if simple else {})}
+        async with session.post(f"http://{host}/settings/ui", data=form) as response:
+            if response.status != 200:
+                raise Failed(f"The controller did not save its settings: {plain(await response.text())}")
+        for _ in range(10):  # it does so a moment later
+            await asyncio.sleep(1)
+            async with session.get(f"http://{host}/cfg.json", params={"download": ""}) as response:
+                if response.status == 200:
+                    return
 
     async def current_firmware(self, key: str, controller: dict, info: dict) -> bytes | None:
         version, release = controller["version"], controller["release"]
@@ -1169,6 +1176,8 @@ async def change(request: web.Request) -> web.Response:
             device = clean_device(body, devices.get(device_id, {}))
             if any(d["name"] == device["name"] for i, d in devices.items() if i != device_id):
                 raise Invalid("Another device already has this name.")
+            if device["ip"] and any(d.get("ip") == device["ip"] for i, d in devices.items() if i != device_id):
+                raise Invalid("Another device already has this static IP.")
             device_id = device_id or secrets.token_hex(4)
             devices[device_id] = device
         elif action == "delete" and device_id:

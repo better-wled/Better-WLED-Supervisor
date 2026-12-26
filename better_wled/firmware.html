@@ -75,24 +75,12 @@
 		<i id="board-hint">If you are not sure about an ordinary ESP32 board, choose ESP32.</i>
 	</div>
 	<div class="sec">
-		<h3>LED outputs</h3>
-		<div id="outputs"></div>
-		<hr class="sml">
-		<button type="button" id="add-output" aria-label="Add LED output">+</button><button type="button" id="remove-output" aria-label="Remove last LED output">-</button><br>
-		<i>With no output, WLED's defaults for the board are used.</i><br>
-		<label>Maximum PSU Current: <input type="number" name="milliamps" class="xl" min="0" max="65000" placeholder="850"> mA</label><br>
-		<i>0 turns the limit off.</i>
-	</div>
-	<div class="sec">
-		<h3>Hardware</h3>
-		<label>Button GPIO: <input type="number" name="button" class="s" min="-1" max="48"></label><br>
-		<label>Relay GPIO: <input type="number" name="relay" class="s" min="-1" max="48"></label><br>
-		<label>IR GPIO: <input type="number" name="infrared" class="s" min="-1" max="48"></label><br>
-		<i>Empty uses the board's default, -1 means none.</i>
-	</div>
-	<div class="sec">
 		<h3>Network</h3>
 		<label>mDNS address: http:// <input type="text" name="hostname" maxlength="32" placeholder="wled-desk"> .local</label><br>
+		Static IP (leave at 0.0.0.0 for DHCP):<br><span class="ip" data-name="ip" data-default="0.0.0.0"></span><br>
+		Static gateway:<br><span class="ip" data-name="gateway" data-default="0.0.0.0"></span><br>
+		Static subnet mask:<br><span class="ip" data-name="subnet" data-default="255.255.255.0"></span><br>
+		DNS server address:<br><span class="ip" data-name="dns" data-default="8.8.8.8"></span><br>
 		<label>AP password: <input type="password" name="ap_password" maxlength="63" autocomplete="new-password"></label><br>
 		<i id="ap-set">For the hotspot a device opens when it cannot connect. WLED's default is wled1234.</i><br>
 		<div id="ap-clear" hidden><label>Use WLED's default AP password: <input type="checkbox" name="clear_ap_password"></label></div>
@@ -107,7 +95,7 @@
 		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_DISABLE_ALEXA&#10;WLED_MAX_BUSSES=4"></textarea></label><br>
 		<i>One per line: NAME or NAME=VALUE.</i>
 	</div>
-	<p class="note"><i>A controller keeps its own settings when it is updated. The LED, hardware and network settings here apply to new or erased devices.</i></p>
+	<p class="note"><i>LEDs, buttons and other hardware are not part of the firmware. Set them in WLED once the device is connected, under Config > LED & Hardware.<br>A controller keeps its own settings when it is updated. The network settings here apply to new or erased devices.</i></p>
 	<div class="err" role="alert"></div>
 	<hr><button type="button" id="cancel-edit">Back</button><button type="submit">Save</button><button type="button" id="delete">Delete</button>
 </form>
@@ -277,14 +265,11 @@ function drawBackups() {
 }
 
 /* --- Edit --- */
-function output(value = { type: "WS2812_RGB", pins: "", count: "" }) {
-  const type = el("select", { ariaLabel: "LED type" }, ...Object.keys(state.led_types).map((t) => new Option(t.replaceAll("_", " "), t)));
-  type.value = value.type;
-  const pins = el("input", { type: "text", value: value.pins, placeholder: "16", size: 5 });
-  const count = el("input", { type: "number", className: "l", min: 1, max: 8192, value: value.count, placeholder: "30" });
-  const line = el("div", {}, el("hr", { className: "sml" }), el("span", { textContent: `${$("outputs").children.length + 1}: ` }), type, el("br"), el("label", {}, "Length: ", count), " ", el("label", {}, "GPIO: ", pins));
-  line.read = () => ({ type: type.value, pins: pins.value, count: count.value });
-  return line;
+/* Four boxes per address, as on WLED's WiFi page. */
+const addresses = [...document.querySelectorAll(".ip")];
+for (const box of addresses) {
+  const label = box.previousElementSibling.previousSibling.textContent.trim().replace(":", "");
+  for (let i = 1; i <= 4; i++) box.append(el("input", { type: "number", className: "s", min: 0, max: 255, required: true, ariaLabel: `${label}, part ${i}` }), i < 4 ? "." : "");
 }
 
 function openEdit(device) {
@@ -299,11 +284,10 @@ function openEdit(device) {
   $("existing").hidden = !choices.length && !device?.mac;
   edit.mac.replaceChildren(new Option("New device", ""), ...choices.map((c) => new Option(`${c.name} (WLED ${c.version})`, c.mac)));
   if (device?.mac && !mine.length) edit.mac.append(new Option("Current controller (not responding)", device.mac));
-  for (const key of ["name", "board", "hostname", "milliamps", "button", "relay", "infrared", "usermods", "defines", "mac"]) edit[key].value = device?.[key] ?? "";
+  for (const key of ["name", "board", "hostname", "usermods", "defines", "mac"]) edit[key].value = device?.[key] ?? "";
+  for (const box of addresses) (device?.[box.dataset.name] || box.dataset.default).split(".").forEach((part, i) => { box.children[i].value = part; });
   edit.ssid.value = device?.wifi.ssid ?? "";
   $("ap-clear").hidden = !device?.has_ap_password;
-  $("outputs").replaceChildren();
-  for (const value of device?.outputs ?? []) $("outputs").append(output(value));
   $("delete").hidden = !device;
   show("edit");
   (choices.length && !device ? edit.mac : edit.name).focus();
@@ -320,18 +304,16 @@ edit.mac.onchange = () => {
 
 edit.onsubmit = async (event) => {
   event.preventDefault();
-  const body = Object.fromEntries(["name", "board", "hostname", "milliamps", "button", "relay", "infrared", "usermods", "defines", "mac", "ap_password"].map((key) => [key, edit[key].value]));
+  const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "mac", "ap_password"].map((key) => [key, edit[key].value]));
   body.clear_ap_password = edit.clear_ap_password.checked;
   body.wifi = { ssid: edit.ssid.value, password: edit.password.value };
-  body.outputs = [...$("outputs").children].map((line) => line.read());
+  for (const box of addresses) body[box.dataset.name] = [...box.children].map((part) => part.value).join(".");
   try { await send("save", editing?.id, body); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }
   close();
 };
 function close() { $("title").textContent = "Firmware"; show("list"); load(); }
 $("cancel-edit").onclick = close;
 $("back").onclick = () => { if (edit.hidden) location.href = "../"; else close(); };
-$("add-output").onclick = () => { const line = output(); $("outputs").append(line); line.querySelector("select").focus(); };
-$("remove-output").onclick = () => $("outputs").lastElementChild?.remove();
 $("delete").onclick = async () => {
   if (!confirm(`Delete ${editing.name} and its firmware from this list? The device itself is not changed.`)) return;
   try { await send("delete", editing.id); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }

@@ -7,8 +7,8 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
 
 ## Set up a new device
 
-1. Choose **+ New Device** in the list of controllers. Give it a name, choose its board, add its LEDs
-   and save.
+1. Choose **+ New Device** in the list of controllers. Give it a name, choose its board and
+   save. If you like, give it a network address or a static IP.
 2. Enter your Wi-Fi details under **WiFi**, if you have not done so before.
 3. Choose **Build firmware**. The first build downloads the compilers and takes longest, on a small
    machine possibly well over an hour.
@@ -16,17 +16,23 @@ Switch between controllers with the list next to **PC Mode** in WLED's toolbar.
    Home Assistant opened with https. If that is not possible, download the file and install it with
    [web.esphome.io](https://web.esphome.io).
 5. Add the device to Home Assistant's WLED integration when it is discovered.
+6. Open it in this app and set up its LEDs under **Config > LED & Hardware**. Until then, it uses WLED's
+   default for the board.
 
 ## Update a controller
 
 Open a controller that runs the regular WLED or an older version, and the app offers to install the
 latest one. **Back up and install** saves a backup, builds the firmware and sends it over the network.
-The controller keeps its settings and presets, so changes to Wi-Fi, LEDs or pins in this app only
+The controller keeps its settings and presets, so changes to WiFi or IP settings in this app only
 apply to new or erased devices.
 
-## What stays on the controller
+## What is in the firmware
 
-Firmware from this app leaves out WLED's web pages, because this app shows them. That saves about 105 KB
+Only what a controller needs to get on your network: its name, network address (mDNS), WiFi, IP settings
+and hotspot password, and the public keys it trusts, plus any usermods and build options you add. LEDs, pins
+and everything else are WLED's own settings. The controller stores those itself and keeps them when it is updated; a backup contains them.
+
+It leaves out WLED's web pages, because this app shows them. That saves about 105 KB
 on the controller. Lights, presets, schedules, buttons, Home Assistant's integration and other apps that
 use WLED's API work as before, also when this app is not running.
 
