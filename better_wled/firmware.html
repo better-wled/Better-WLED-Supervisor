@@ -203,15 +203,15 @@ function poll() {
   }, 2000);
 }
 
-async function act(button, action, id) {
+async function act(button, action, id, body) {
   button.disabled = true;
-  try { await send(action, id); } catch (error) { await load(); showToast(error.message, true); return; }
+  try { await send(action, id, body); } catch (error) { await load(); showToast(error.message, true); return; }
   await load();
 }
 
 function draw() {
   const { version, check_error, devices, jobs } = state;
-  $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", ...(check_error ? [el("br"), el("span", { className: "err", textContent: check_error })] : []));
+  $("release").replaceChildren(version ? `Latest WLED version: ${version}` : "WLED's latest version is not known yet.", el("br"), `Latest Better WLED version: ${state.better}`, ...(check_error ? [el("br"), el("span", { className: "err", textContent: check_error })] : []));
   const open = new Set([...document.querySelectorAll("#devices details[open]")].map((d) => d.dataset.id));
   const focused = document.activeElement?.dataset?.key;
   $("devices").replaceChildren(...(devices.length ? devices.map((device) => row(device, jobs.find((job) => job.device === device.id), open)) : [el("div", { className: "sec", textContent: "No devices yet. Add one to build its firmware, then install it over USB. You can also add controllers you already have." })]));
@@ -227,16 +227,21 @@ function row(device, job, open) {
   const { id, controller, image } = device;
   const board = state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
-  const button = (text, action) => { const b = el("button", { type: "button", textContent: text }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id); return b; };
+  const button = (text, action, body) => { const b = el("button", { type: "button", textContent: text }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id, body); return b; };
   const status = controller && !controller.ours
     ? `Running the regular WLED ${controller.version}.`
     : controller
-    ? (device.update ? `Running ${controller.version}. Version ${state.version} is available.` : `Running ${controller.version}.`)
+    ? `Running WLED ${controller.version} with Better WLED ${controller.better || "from before 1.7.0"}.` + (device.update ? ` WLED ${state.version} is available.` : "") + (device.better_update ? ` Better WLED ${state.better} is available.` : "")
     : device.mac ? "Not responding." : image ? "Not installed yet, or not in the controller list yet." : "Not built yet.";
   const buttons = [];
   if (working) buttons.push(button("Cancel", "cancel"));
   else {
-    if (controller && (device.update || !image?.current)) buttons.push(button(device.update ? `Update to ${state.version}` : controller.ours ? "Rebuild and install" : "Install Better WLED", "update"));
+    if (controller && !controller.ours) buttons.push(button("Install Better WLED", "update"));
+    else if (device.update || device.better_update) {
+      if (device.update) buttons.push(button(`Update WLED to ${state.version}`, "update"));
+      if (device.better_update) buttons.push(button(`Update Better WLED to ${state.better}`, "update", { keep: true }));
+    }
+    else if (controller && !image?.current) buttons.push(button("Rebuild and install", "update"));
     else if (controller) buttons.push(button("Install again", "update"));
     if (image?.current) buttons.push(button("Install over USB", () => usb(device)));
     else if (!controller) buttons.push(button("Build firmware", "build"));

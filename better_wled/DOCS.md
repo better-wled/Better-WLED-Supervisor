@@ -30,6 +30,18 @@ latest one. **Back up and install** saves a backup, builds the firmware and send
 The controller keeps its settings and presets, so changes to WiFi or IP settings in this app only
 apply to new or erased devices.
 
+## Two versions, two kinds of updates
+
+A controller with Better WLED has two versions, which **Info** and the Firmware page show:
+
+- **WLED version:** WLED's own, such as 16.1.0. The app offers an update when WLED releases a new one.
+- **Better WLED version:** what this app adds to the firmware, such as signed updates and getting the
+  configuration from Home Assistant. The app offers an update when that part changes. WLED stays at the version it has.
+
+If both are available, you can update both, or only Better WLED. A new WLED version is always built with the
+latest Better WLED. The Better WLED version is the version of the app that last changed the firmware, so it can
+be lower than the version of the app itself.
+
 ## Where the configuration is kept
 
 Home Assistant keeps the configuration of every controller with firmware from this app: LEDs, pins,

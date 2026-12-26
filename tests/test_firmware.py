@@ -1,8 +1,11 @@
 import asyncio
 import gzip
+import hashlib
+import inspect
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -36,12 +39,15 @@ build_flags = -D WLED_RELEASE_NAME=\"ESP32-C3\"
 GIT = """#!/bin/sh
 [ "$1" = clone ] || exit 0
 for to; do :; done
-mkdir -p "$to/wled00"; echo "-DWLED_USE_MY_CONFIG" > "$to/platformio.ini"
+mkdir -p "$to/wled00"; echo "$6" > "$to/tag"; echo "-DWLED_USE_MY_CONFIG" > "$to/platformio.ini"
 echo "WLED_GLOBAL bool otaSameSubnet  _INIT(true);  // comment" > "$to/wled00/wled.h"
 cp -r "{SOURCES}"/* "$to/wled00/"
 """
 # The lines of WLED's source that are changed.
 SOURCES = {
+    "json.cpp": """
+  root["cn"] = WLED_CODENAME;
+""",
     "ota_update.cpp": """#include "wled.h"
   if (context->replySent || (context->errorMessage.length())) return;
 """,
@@ -80,7 +86,9 @@ strings = [eval("b" + s) for s in re.findall(r'#define \\w+ (".*")', config)]
 rows = re.findall(r"\\{([\\d,]+)\\}", pathlib.Path("wled00/better_keys.h").read_text())
 keys = b"".join(bytes(map(int, row.split(","))) for row in rows)
 chip = 5 if "c3" in sys.argv[3] else 0
-(out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + b"".join(s + b"\\0" for s in strings) + keys)
+better = re.search(r'root\\["better"\\] = "(.*)";', pathlib.Path("wled00/json.cpp").read_text())[1]
+built = f"BUILT {pathlib.Path('tag').read_text().strip()[1:]} BETTER {better}".encode()
+(out / "firmware.bin").write_bytes(b"\\xe9" + bytes(11) + bytes([chip]) + built + b"\\0" + b"".join(s + b"\\0" for s in strings) + keys)
 (out / "bootloader.bin").write_bytes(b"BOOT")
 (out / "idedata.json").write_text(json.dumps({"extra": {"flash_images": [{"offset": "0x1000", "path": str(out / "bootloader.bin")}]}}))
 """
@@ -214,7 +222,7 @@ class FirmwareTest(Base):
         self.assertIn("Wi-Fi", await self.post(f"upgrade/{mac}", status=400))
         one = await self.post(f"upgrade/{mac}", {"wifi": WIFI})
         job = await self.finished(one)
-        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running Better WLED 16.1.0"))
+        self.assertEqual((job["state"], job["step"]), ("done", f"Done. Running WLED 16.1.0 with Better WLED {firmware.BETTER_VERSION}"))
         self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
         self.assertEqual(await self.offer(), {})
         self.latest = "v16.2.0"
@@ -264,14 +272,64 @@ class FirmwareTest(Base):
         release, app.data["release"], self.api_status = app.data["release"], {}, 403
         await reason("GitHub")
         app.data["release"], self.api_status = release, 200
-        self.wled.info.update(ver="16.1.0", repo="better-wled/Better-WLED")
+        self.wled.info.update(ver="16.1.0", repo="better-wled/Better-WLED", better=firmware.BETTER_VERSION)
         self.trust_known(app)
         self.wled.keys = list(self.wled.known_keys)
-        await reason("already runs")
-        with unittest.mock.patch.object(self.wled, "syncs", False):  # firmware from before 1.6.0
-            self.assertEqual((await self.offer())["kind"], "refresh")
+        await reason("up to date")
         await self.server.close()
         await reason("not responding")
+
+    async def test_better_wled_updates_without_wled(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        one = await self.add_existing()
+        self.trust_known(self.client.app["firmware"])
+        self.assertEqual((await self.install(one))["state"], "done")
+        async def versions():
+            [found] = (await self.state())["devices"]
+            return (found["controller"]["version"], found["controller"]["better"], found["update"], found["better_update"])
+        self.assertEqual(await versions(), ("16.1.0", firmware.BETTER_VERSION, False, False))
+        # Firmware from before it reported this, and then a new WLED version as well.
+        del self.wled.info["better"]
+        self.assertEqual(await versions(), ("16.1.0", "", False, True))
+        offer = await self.offer()
+        self.assertEqual((offer["kind"], offer["better_now"], offer["better"]), ("better", "", firmware.BETTER_VERSION))
+        self.latest = "v16.2.0"
+        await self.post("check")
+        self.wled.info["better"] = "1.6.0"
+        self.assertEqual(await versions(), ("16.1.0", "1.6.0", True, True))
+        offer = await self.offer()
+        self.assertEqual((offer["kind"], offer["better_update"], offer["better_now"]), ("update", True, "1.6.0"))
+        self.assertEqual(await self.post(f"upgrade/{offer['mac']}", {"keep": True}), one)
+        job = await self.finished(one)
+        self.assertEqual(job["step"], f"Done. Running WLED 16.1.0 with Better WLED {firmware.BETTER_VERSION}")
+        self.assertEqual(await versions(), ("16.1.0", firmware.BETTER_VERSION, True, False))
+        self.assertFalse((await self.offer())["better_update"])
+        job = await self.install(one)  # and WLED, when they want to
+        self.assertEqual(job["step"], f"Done. Running WLED 16.2.0 with Better WLED {firmware.BETTER_VERSION}")
+        self.assertEqual(await versions(), ("16.2.0", firmware.BETTER_VERSION, False, False))
+        # What a controller says goes to git, so only release names are used.
+        self.wled.info["ver"] = "16.1.0 --upload-pack=x"
+        await self.post(f"update/{one}", {"keep": True})
+        self.assertIn("not a release", (await self.finished(one))["step"])
+
+    async def test_update_that_did_not_take_is_noticed(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        one = await self.add_existing()
+        self.trust_known(self.client.app["firmware"])
+        await self.install(one)
+        with unittest.mock.patch.object(firmware, "BETTER_VERSION", "9.0.0"):  # but the firmware still says otherwise
+            await self.post(f"save/{one}", device(mac=self.wled.info["mac"], defines="A=1"))
+            job = await self.install(one)
+        self.assertEqual((job["state"], job["step"]), ("failed", "The controller restarted, but does not run Better WLED 9.0.0."))
+
+    def test_version_is_raised_with_the_firmware(self):
+        """If this fails: set BETTER_VERSION to the app's new version, and put both new values here."""
+        parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
+            inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.home_header, trust.header))]
+        now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.7.0", "8ff156e4095a4a1f"))
+        app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
+        self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
     async def test_static_ip_is_used_once(self):
         one = await self.post("save", device(**ADDRESS))
@@ -422,7 +480,7 @@ class FirmwareTest(Base):
         self.trust_known(self.client.app["firmware"])
         await self.post(f"update/{one}")
         job = await self.finished(one)
-        self.assertEqual((job["state"], job["step"]), ("done", "Done. Running Better WLED 16.1.0"))
+        self.assertEqual((job["state"], job["step"]), ("done", f"Done. Running WLED 16.1.0 with Better WLED {firmware.BETTER_VERSION}"))
         _, headers, body = next(r for r in self.wled.requests if r[0] == "POST /update")
         self.assertIn("Content-Length", headers)
         self.assertIn((firmware.DATA / f"cache/images/{one}/firmware.bin").read_bytes(), body)
@@ -477,7 +535,7 @@ class FirmwareTest(Base):
         updates = [r for r in self.wled.requests if r[0].startswith("POST /update")]
         self.assertNotIn("signature", updates[0][0])
         self.wled.info["uptime"] = 500
-        self.assertEqual((await self.install(one))["step"], "Done. Running Better WLED 16.1.0")
+        self.assertEqual((await self.install(one))["step"], f"Done. Running WLED 16.1.0 with Better WLED {firmware.BETTER_VERSION}")
         updates = [r for r in self.wled.requests if r[0].startswith("POST /update")]
         self.assertIn("signature=", updates[1][0])
 

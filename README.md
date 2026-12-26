@@ -33,6 +33,8 @@ Configuration tab.
 - **Updates:** when WLED releases a new version, the app offers it. **Update** builds it with your
   settings and sends it to the controller over the network. Controllers you already have can be added
   too.
+- **Two versions:** WLED's own, and Better WLED's for what this app adds to the firmware. Each has its own
+  updates, so Better WLED can improve while a controller stays on its WLED version.
 - **Signed updates:** like SSH keys. Controllers only accept firmware over the network that is signed by
   a key they trust: this Home Assistant's, and one extra key if you like. Keys can be imported and
   exported.
@@ -70,6 +72,9 @@ the firmware files it builds, so do not share those files.
 
 `.github/workflows/update-ui.yml` checks daily for a new WLED release, adds its pages and raises the
 app's version.
+
+`BETTER_VERSION` in `better_wled/firmware.py` is the version of the firmware part. When a change affects the
+firmware, set it to the app's new version; a test fails if that was forgotten.
 
 ## Development
 

@@ -65,7 +65,8 @@
     window.populateInfo = (info) => {
       const ours = String(info.repo).toLowerCase() === "better-wled/better-wled";
       if (ours) wrap.append(banner); else banner.remove();
-      return original(ours ? { ...info, ver: `${info.ver}-better`, cn: `Better ${info.cn || "WLED"}` } : info);
+      const versions = { "WLED version": [info.ver], "Better WLED version": [info.better || "Before 1.7.0"] };
+      return original(ours ? { ...info, ver: `${info.ver}-better`, cn: `Better ${info.cn || "WLED"}`, u: { ...versions, ...info.u } } : info);
     };
   }
 
@@ -90,7 +91,8 @@
   const text = (content) => make("p", { textContent: content });
 
   function offer(info) {
-    const install = info.kind === "install";
+    const install = info.kind === "install", both = info.kind === "update" && info.better_update;
+    const now = info.better_now ? `Better WLED ${info.better_now}` : "an earlier Better WLED";
     const alert = make("p", { role: "alert" });
     const never = make("input", { type: "checkbox" });
     const ssid = make("input", { value: info.ssid, maxLength: 32, autocomplete: "off" });
@@ -99,11 +101,11 @@
       text("Enter your WiFi, so that it is built in and the controller reconnects by itself even after a reset."),
       make("label", {}, "Network name", ssid), make("label", {}, "Password", password),
     ] : [];
-    const start = async (backupOnly) => {
+    const start = async (backupOnly, keep = false) => {
       alert.textContent = "";
       buttons.forEach((b) => { b.disabled = true; });
       try {
-        const body = backupOnly || !info.wifi_needed ? {} : { wifi: { ssid: ssid.value, password: password.value } };
+        const body = backupOnly ? {} : { keep, ...(info.wifi_needed && { wifi: { ssid: ssid.value, password: password.value } }) };
         const { id: job } = await api(`${backupOnly ? "backup" : "upgrade"}/${info.mac}`, body);
         overlay.remove();
         shown = false;
@@ -115,8 +117,9 @@
     };
     const buttons = [
       info.board
-        ? button(install ? "Back up and install" : "Back up and update", () => start(false))
+        ? button(install ? "Back up and install" : both ? "Back up and update both" : "Back up and update", () => start(false, info.kind === "better"))
         : button("Choose the board", () => { location.href = `${root}/firmware/#new=${info.mac}`; }),
+      ...(info.board && both ? [button("Update only Better WLED", () => start(false, true))] : []),
       button("Only back up", () => start(true)),
       button("Not now", async () => {
         overlay.remove();
@@ -125,12 +128,13 @@
       }),
     ];
     const overlay = dialog(
-      install ? "✨ Install Better WLED?" : info.kind === "refresh" ? "✨ Update Better WLED" : "✨ New WLED version",
-      text(info.kind === "refresh"
-        ? `Better WLED can now keep the configuration of ${info.name} in Home Assistant. It needs to update the controller once for that, over WiFi.`
+      install ? "✨ Install Better WLED?" : info.kind === "better" ? "✨ New Better WLED version" : "✨ New WLED version",
+      text(info.kind === "better"
+        ? `${info.name} runs ${now}. Version ${info.better} can be built and installed over WiFi. WLED itself stays at ${info.version}.`
         : install
         ? `${info.name} runs the regular WLED ${info.version}. Better WLED can build version ${info.latest} for it and install it over WiFi.`
         : `${info.name} runs WLED ${info.version}. Better WLED can build version ${info.latest} and install it over WiFi.`),
+      ...(both ? [text(`Better WLED ${info.better} is also available; the controller has ${now}. A new WLED version always comes with it, or you can update only Better WLED and stay on WLED ${info.version}.`)] : []),
       text("Your settings and presets stay as they are. A backup is saved first, so you can go back."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
       make("label", {}, never, " Don't ask again for this controller"),

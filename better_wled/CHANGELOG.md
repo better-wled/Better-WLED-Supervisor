@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.7.0
+
+- Controllers now have two versions: WLED's, and Better WLED's for what this app adds to the firmware. The
+  Info page and the Firmware page show both
+- Two kinds of updates: a new WLED version, or a new Better WLED version that leaves WLED as it is
+- A Better WLED version is only for controllers. Changes to the app alone never ask you to update them
+- Controllers with firmware from before 1.7.0 are offered an update once, because they cannot tell their
+  Better WLED version yet
+
 ## 1.6.5
 
 - The logo on the Info page has a yellow "Better" banner across its top right corner, instead of the plaster

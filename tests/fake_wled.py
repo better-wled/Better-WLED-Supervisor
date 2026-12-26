@@ -137,6 +137,9 @@ class FakeWLED:
                 ver=official[1].decode() if official else "16.1.0", uptime=1,
                 repo="wled/WLED" if official else "better-wled/Better-WLED",
             )
+            self.info.pop("better", None)
+            if built := re.search(rb"BUILT ([\d.]+) BETTER ([\d.]+)", body):
+                self.info.update(ver=built[1].decode(), better=built[2].decode())
             return self.message("Update successful! Rebooting...", "RP")
         if path == "/upload":
             name, content = re.search(

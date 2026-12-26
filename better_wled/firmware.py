@@ -48,6 +48,10 @@ DOWNLOADS = "https://github.com"
 # WLED keeps the address it was built from in the firmware.
 ORIGIN = "https://github.com/better-wled/Better-WLED"
 OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
+# The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
+# the app's new version when that part changes: controllers are then offered an update. Changes to the
+# app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
+BETTER_VERSION = "1.7.0"
 KEEP_BACKUPS = 5
 CHECK_EVERY = 6 * 3600
 FREE_SPACE = 5 * 1024**3
@@ -183,6 +187,9 @@ def clean_device(data: dict, old: dict) -> dict:
 
 # Defaults of WLED that have no build option, and Better WLED's instead: file, pattern, new text.
 DEFAULTS = (
+    # Report Better WLED's version next to WLED's.
+    ("wled00/json.cpp", r'(\n  root\[(?:F\()?"cn"\)?\] = .*WLED_CODENAME.*\n)(?:  root\["better"\].*\n)?',
+     rf'\1  root["better"] = "{BETTER_VERSION}";\n'),
     # Home Assistant and the controllers are often on separate networks (VLANs). WLED still refuses
     # updates from public addresses.
     ("wled00/wled.h", r"(bool otaSameSubnet\s+_INIT\()\w+\)", r"\1false)"),
@@ -343,6 +350,7 @@ class Job:
     name: str
     action: str  # build, update, backup, restore
     backup: str = ""  # the one to restore
+    keep: bool = False  # update only Better WLED, and stay on the controller's WLED version
     state: str = "waiting"  # waiting, running, done, failed, cancelled
     step: str = "Waiting for the job before it"
     log: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=400))
@@ -439,6 +447,7 @@ class Firmware:
                     "mac": str(info["mac"]).lower(), "version": str(info["ver"]),
                     "release": str(info.get("release", "")), "own_name": str(info.get("name", "")),
                     "ours": str(info.get("repo", "")).lower() == OWN_BUILD,
+                    "better": str(info.get("better", "")),  # empty before 1.7.0
                 }
             except NETWORK_ERRORS:
                 return None
@@ -561,16 +570,20 @@ class Firmware:
                 "saved": saved and saved["saved"], **self.sync.status.get(device["mac"], {}),
             }
             public["image"] = image and {
-                "version": image["version"], "chip": image["chip"],
+                "version": image["version"], "better": image.get("better", ""), "chip": image["chip"],
                 "current": bool(tag) and image["fingerprint"] == self.fingerprint(device_id, device, tag),
             }
             public["update"] = bool(
                 tag and controller and version_key(controller["version"]) < version_key(tag)
             )
+            public["better_update"] = bool(
+                controller and controller["ours"] and version_key(controller["better"]) < version_key(BETTER_VERSION)
+            )
             devices.append(public)
         linked = {device["mac"] for device in self.data["devices"].values()}
         return {
             "version": tag.removeprefix("v"),
+            "better": BETTER_VERSION,
             "boards": release.get("boards", []),
             "check_error": self.check_error,
             "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
@@ -619,18 +632,18 @@ class Firmware:
         log.warning("%s: %s", job.name, job.step)
         return [job]
 
-    def add_job(self, key: str, name: str, action: str, backup: str = "") -> None:
+    def add_job(self, key: str, name: str, action: str, backup: str = "", keep: bool = False) -> None:
         if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
             raise Invalid("Something is already being done for this device.")
         self.jobs = [job for job in self.jobs if job.device != key]
-        self.jobs.append(Job(key, name, action, backup))
+        self.jobs.append(Job(key, name, action, backup, keep))
         self.wake.set()
 
     def key(self, mac: str) -> str:
         """Jobs for a controller belong to its device, if it has one."""
         return next((i for i, d in self.data["devices"].items() if d["mac"] == mac), mac)
 
-    def queue(self, device_id: str, action: str) -> None:
+    def queue(self, device_id: str, action: str, keep: bool = False) -> None:
         device = self.data["devices"][device_id]
         if not self.wifi(device)["ssid"]:
             raise Invalid("Enter your Wi-Fi details first.")
@@ -641,7 +654,7 @@ class Firmware:
             raise Invalid("Enter the address of this Home Assistant first. Controllers get their configuration from it.")
         if not self.data["release"].get("tag"):
             raise Invalid("WLED's latest version is not known yet. Check your internet connection.")
-        self.add_job(device_id, device["name"], action)
+        self.add_job(device_id, device["name"], action, keep=keep)
 
     async def cancel(self, device_id: str) -> None:
         for job in self.jobs:
@@ -680,6 +693,7 @@ class Firmware:
             await asyncio.to_thread(self.note, job)
 
     async def run(self, job: Job) -> None:
+        tag = self.data["release"].get("tag", "")
         if job.action == "backup":
             await self.backup(job, await self.find(job, self.mac(job.device)))
             return
@@ -688,6 +702,10 @@ class Firmware:
             return
         if job.action == "update":
             controller = await self.find(job, self.mac(job.device))
+            if job.keep and controller["ours"]:
+                tag = f"v{controller['version']}"
+                if not TAG.fullmatch(tag):
+                    raise Failed(f"WLED {controller['version']} is not a release, so it cannot be built again.")
             board = self.data["devices"][job.device]["board"]
             boards = self.data["release"].get("boards", [])
             chip = next((b["chip"] for b in boards if b["id"] == board), None)
@@ -700,7 +718,6 @@ class Firmware:
                 raise Failed(f"The configuration could not be read from the controller ({err or 'timed out'}), "
                              "so nothing was changed. Try again.") from err
         device = dict(self.data["devices"][job.device])
-        tag = self.data["release"]["tag"]
         image = self.image(job.device)
         if not image or image["fingerprint"] != self.fingerprint(job.device, device, tag):
             await self.build(job, device, tag)
@@ -883,7 +900,7 @@ class Firmware:
         (temporary / "firmware.bin").write_bytes(firmware)
         (temporary / "factory.bin").write_bytes(factory)
         (temporary / "image.json").write_text(json.dumps(
-            {"version": tag.removeprefix("v"), "chip": chip, "fingerprint": fingerprint}
+            {"version": tag.removeprefix("v"), "better": BETTER_VERSION, "chip": chip, "fingerprint": fingerprint}
         ))
         shutil.rmtree(images / device_id, ignore_errors=True)
         temporary.rename(images / device_id)
@@ -907,11 +924,13 @@ class Firmware:
         after = await self.send(job, controller["host"], firmware, image["chip"], image["version"])
         if "repo" in after and str(after["repo"]).lower() != OWN_BUILD:
             raise Failed("The controller restarted, but still runs its previous firmware.")
+        if after.get("better") != image["better"]:
+            raise Failed(f"The controller restarted, but does not run Better WLED {image['better']}.")
         answer = await self.ask_trust(controller["host"])
         if not answer or trust.key_id(self.trusted()[0]) not in answer["keys"]:
             raise Failed("The controller was updated, but does not report this Home Assistant's key.")
         self.sync.changed(controller["host"])
-        job.step = f"Done. Running Better WLED {after['ver']}"
+        job.step = f"Done. Running WLED {after['ver']} with Better WLED {after['better']}"
 
     async def check_accepts(self, host: str, chip: str | None) -> dict:
         info = await self.info(host)
@@ -1168,6 +1187,8 @@ class Firmware:
         if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
             return {"reason": "Better WLED is already working on this controller. See the Firmware page."} if asked else {}
         older = version_key(version) < version_key(tag)
+        better = str(info.get("better", ""))
+        better_older = version_key(better) < version_key(BETTER_VERSION)
         if str(info.get("repo", "")).lower() != OWN_BUILD:
             if version_key(version) > version_key(tag):
                 # A beta or a build of their own; do not suggest going back.
@@ -1176,10 +1197,10 @@ class Firmware:
             kind = "install"
         elif older:
             kind = "update"
-        elif version_key(version) == version_key(tag) and "revision" not in (await self.ask_trust(device.host) or {}):
-            kind = "refresh"  # from before Home Assistant kept the configuration
+        elif better_older:
+            kind = "better"  # WLED itself stays at its version
         else:
-            return {"reason": f"{device.name} already runs Better WLED {version}."} if asked else {}
+            return {"reason": f"{device.name} is up to date: WLED {version} with Better WLED {better}."} if asked else {}
         ssid, wifi_needed = self.data["wifi"]["ssid"], not self.data["wifi"]["ssid"]
         if known := self.data["devices"].get(key):
             wifi_needed = not self.wifi(known)["ssid"]
@@ -1191,7 +1212,7 @@ class Firmware:
                 ssid = ""
         return {
             "failed": next((j.step for j in self.jobs if j.device == key and j.state == "failed"), ""),
-            "kind": kind, "mac": mac, "name": device.name, "version": version,
+            "kind": kind, "better_now": better, "better": BETTER_VERSION, "better_update": better_older, "mac": mac, "name": device.name, "version": version,
             "latest": tag.removeprefix("v"), "ssid": ssid, "wifi_needed": wifi_needed,
             "board": known["board"] if known else self.board_for(str(info.get("release", ""))),
         }
@@ -1200,7 +1221,7 @@ class Firmware:
         boards = self.data["release"].get("boards", [])
         return next((board["id"] for board in boards if board["release"] == release), None)
 
-    async def upgrade(self, mac: str, wifi: dict | None) -> str:
+    async def upgrade(self, mac: str, wifi: dict | None, keep: bool = False) -> str:
         """Take a controller from the offer to a running update."""
         key = self.key(mac)
         controller = next((c for c in await self.controllers() if c["mac"] == mac), None)
@@ -1224,7 +1245,7 @@ class Firmware:
                 raise Invalid("Enter your Wi-Fi details.")
             key = secrets.token_hex(4)
             self.data["devices"][key] = device
-        self.queue(key, "update")
+        self.queue(key, "update", keep)
         return key
 
 
@@ -1334,7 +1355,7 @@ async def change(request: web.Request) -> web.Response:
         elif action in ("upgrade", "backup", "dismiss") and re.fullmatch(r"[0-9a-f]{12}", device_id or ""):
             mac = device_id
             if action == "upgrade":
-                device_id = await firmware.upgrade(mac, body.get("wifi"))
+                device_id = await firmware.upgrade(mac, body.get("wifi"), body.get("keep") is True)
             elif action == "backup":
                 device_id = firmware.key(mac)
                 name = next(
@@ -1381,7 +1402,7 @@ async def change(request: web.Request) -> web.Response:
             firmware.sync.store.delete(device_id)
             shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
         elif action in ("build", "update") and device_id:
-            firmware.queue(device_id, action)
+            firmware.queue(device_id, action, body.get("keep") is True)
         elif action == "check" and device_id is None:
             await firmware.check_release(force=True)
         else:
@@ -1407,7 +1428,7 @@ async def get_file(request: web.Request) -> web.StreamResponse:
     if name == "manifest.json":  # read by the USB installer
         return web.json_response({
             "name": device["name"],
-            "version": image["version"],
+            "version": f"{image['version']} with Better WLED {image.get('better', '')}".removesuffix(" with Better WLED "),
             "new_install_prompt_erase": True,
             "builds": [{
                 "chipFamily": image["chip"], "parts": [{"path": "factory.bin", "offset": 0}]
