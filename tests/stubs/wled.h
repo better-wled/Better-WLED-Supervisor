@@ -17,7 +17,7 @@
 #define snprintf_P snprintf
 #define PROGMEM
 #define memcpy_P memcpy
-struct String : std::string { using std::string::string; };
+struct String : std::string { using std::string::string; explicit String(int n) : std::string(std::to_string(n)) {} };
 inline String escapedMac("aabbccddeeff");
 #define HW_RND_REGISTER rand()
 inline unsigned long millis() {

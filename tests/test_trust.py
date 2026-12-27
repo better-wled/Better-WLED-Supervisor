@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -25,15 +26,15 @@ def compile_device(tmp: pathlib.Path) -> pathlib.Path:
         shutil.copy(code / header, tmp)
     subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", tmp / "ecc.o"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}",
-                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", code / "better_safe.cpp", stubs / "main.cpp", tmp / "ecc.o",
+                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", code / "better_safe.cpp", code / "better_voltage.cpp", stubs / "main.cpp", tmp / "ecc.o",
                     "-o", tmp / "device"], check=True)
     return tmp / "device"
 
 
-def with_settings(program: pathlib.Path, keys, port=1) -> pathlib.Path:
+def with_settings(program: pathlib.Path, keys, port=1, **device) -> pathlib.Path:
     """Put values into the finished program, as the app does with firmware."""
     settings = image.block(
-        wifi={"ssid": "Home", "password": "x" * 64}, device={"name": "Desk", "hostname": "", "ap_password": ""},
+        wifi={"ssid": "Home", "password": "x" * 64}, device={"name": "Desk", "hostname": "", "ap_password": "", **device},
         device_id="one", home=("127.0.0.1", port),
         keys=[(trust.der(key.public_key()), trust.key_id(key.public_key())) for key in keys])
     content = program.read_bytes()
@@ -91,6 +92,77 @@ class LaptopTest(unittest.TestCase):
                 with self.subTest(allowed=allowed, said=said):
                     self.assertEqual(subprocess.run([tmp / "laptop", allowed, said], check=True, capture_output=True,
                                                     text=True).stdout, expected)
+
+
+VOLTAGE = """
+#include "better_settings.h"
+#include <cstdio>
+static uint32_t now = 0;
+unsigned long millis() { return now; }
+void delay(unsigned long) {}
+static uint32_t chip, enabled, raw;
+static double supply;
+static uint32_t read_(int r) {
+  // It remembers that the voltage was too low for the level in use, until that is cleared.
+  static const double at[] = {2.43, 2.48, 2.58, 2.62, 2.67, 2.70, 2.77, 2.80};
+  const bool low = chip >> 30 & 1 && supply < at[chip >> 27 & 7];
+  if (low) raw |= 128;
+  return r == 0 ? chip | (uint32_t)low << 31 : r == 1 ? enabled : raw;
+}
+static void write_(int r, uint32_t v) { if (r == 0) chip = v & 0x7fffffff; else if (r == 1) enabled = v; else raw &= ~v; }
+#define DR 0
+#define RTC_CNTL_BROWN_OUT_REG 0
+#define RTC_CNTL_INT_ENA_REG 1
+#define RTC_CNTL_INT_RAW_REG 2
+#define RTC_CNTL_INT_CLR_REG 3
+#define READ_PERI_REG(r) read_(r)
+#define WRITE_PERI_REG(r, v) write_(r, v)
+#define CLEAR_PERI_REG_MASK(r, m) write_(r, read_(r) & ~(m))
+#define SET_PERI_REG_MASK(r, m) write_(r, read_(r) | (m))
+#define RTC_CNTL_BROWN_OUT_ENA_M (1u << 30)
+#define RTC_CNTL_DBROWN_OUT_THRES_S 27
+#define RTC_CNTL_BROWN_OUT_RST_ENA_M (1u << 26)
+#define RTC_CNTL_BROWN_OUT_RST_WAIT_M (0x3ffu << 16)
+#define RTC_CNTL_BROWN_OUT_DET_M (1u << 31)
+#define RTC_CNTL_BROWN_OUT_INT_ENA_M 128u
+#define RTC_CNTL_BROWN_OUT_INT_CLR_M 128u
+#define RTC_CNTL_BROWN_OUT_INT_RAW_M 128u
+CODE
+int main(int, char** argv) {
+  const double lowest = atof(argv[1]);
+  supply = 3.3; chip = strtoul(argv[2], nullptr, 16); enabled = 0x180;
+  const uint32_t before = chip;
+  betterVoltageStart();
+  bool dangerous = false;
+  uint32_t took = 0;
+  for (; !took || now < took + 4000; now += 5) {
+    if (now > 20000) break;
+    supply = now % 300 == 0 ? lowest : 3.3;  // a short dip now and then
+    betterVoltageLoop();
+    supply = 3.3;
+    if (betterVoltage() >= 0 && !took) took = now;
+    if (now && now < (took ? took + 1000 : now + 1)) dangerous |= enabled & 128 || chip >> 26 & 1;  // could restart
+  }
+  printf("%d %d %d %d", betterVoltage(), chip == before && enabled == 0x180 && !(raw & 128), dangerous, took && took < 10000);
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")
+class VoltageTest(unittest.TestCase):
+    def test_measures_with_the_detector(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = pathlib.Path(folder)
+            (tmp / "wled.h").write_text("#include <cstdint>\n#include <cstdlib>\n")
+            code = (ROOT / "better_wled/trust/better_voltage.cpp").read_text()
+            (tmp / "main.cpp").write_text(VOLTAGE.replace("CODE", re.sub(r'#include ("soc.*|"wled.h")', "", code)))
+            subprocess.run(["g++", "-std=c++17", "-Wall", "-DARDUINO_ARCH_ESP32", "-DCONFIG_IDF_TARGET_ESP32", f"-I{tmp}",
+                            f"-I{ROOT / 'better_wled/trust'}", "-include", "cstdlib", tmp / "main.cpp", "-o", tmp / "voltage"], check=True)
+            for lowest, below in (("3.2", 0), ("2.79", 280), ("2.6", 262), ("2.0", 243)):
+                for detector in ("4c00c000", "0"):  # on as usual, and ignored
+                    with self.subTest(lowest=lowest, detector=detector):
+                        self.assertEqual(subprocess.run([tmp / "voltage", lowest, detector], check=True, capture_output=True, text=True).stdout,
+                                         f"{below} 1 0 1")
 
 
 @unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")

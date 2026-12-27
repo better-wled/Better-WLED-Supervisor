@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.21.0
+
+- **Measure voltage**, on the Firmware page: shows about how far the voltage of an ESP32's chip drops while it runs, to
+  tell a small dip from a real power problem. Only for the original ESP32, not the C3, S2, S3 or ESP8266
+- New option under **Edit > Advanced**: **Keep GPIOs on in safe mode**. For testing: after three failed starts because of
+  low voltage, the board ignores it but still uses its LEDs, buttons and relay
+- Both need the new Better WLED firmware on the controller. The app offers the update
+
 ## 1.20.0
 
 - Choose a **QuinLED** board under **Board**, and its LED, button, relay and IR pins are filled in: Dig-Uno, Dig-Quad,

@@ -367,7 +367,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.19.0", "3ddf13dc06d94468"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.21.0", "17521febffe8d212"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -953,6 +953,33 @@ class FirmwareTest(Base):
         size, normal = await flags("")
         self.assertEqual(await flags("?install_mode"), (size, (*normal[:-1], 1)))
         self.assertEqual((await flags(""), normal[-1]), ((size, normal), 0))
+
+    async def test_measure_the_voltage(self):
+        one = await self.add_existing()
+        app = self.client.app["firmware"]
+        self.trust_known(app)
+        self.wled.keys = self.wled.known_keys
+        self.wled.info["repo"], self.wled.device, self.wled.syncs = "better-wled/Better-WLED", one, True
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        async def measured():
+            response = await self.client.post(f"/firmware/voltage/{one}", json={})
+            text = await response.text()
+            devices = (await (await self.client.get("/firmware/state")).json())["devices"]
+            return response.status, text, next(d for d in devices if d["id"] == one)["configuration"]["voltage"]
+        status, text, voltage = await measured()
+        self.assertEqual((status, voltage), (400, None))
+        self.assertIn("1.21.0 or later", text)
+        self.wled.volts = [-1, -1, 258]
+        status, text, voltage = await measured()
+        self.assertEqual((status, voltage and voltage["below"]), (200, 2.58), text)
+
+    async def test_keep_gpio_is_part_of_the_firmware(self):
+        one = await self.add_existing()
+        app = self.client.app["firmware"]
+        device = app.data["devices"][one]
+        flag = lambda **more: image.LAYOUT.unpack(app.settings(one, {**device, **more}))[-1]  # noqa: E731
+        self.assertEqual((flag(), flag(keep_gpio=True)), (0, 2))
+        self.assertTrue(firmware.clean_device({**device, "keep_gpio": True}, {})["keep_gpio"])
 
     async def test_full_version_after_install_mode(self):
         one = await self.add_existing()

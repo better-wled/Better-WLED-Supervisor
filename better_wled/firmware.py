@@ -62,7 +62,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.19.0"
+BETTER_VERSION = "1.21.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -238,6 +238,7 @@ def clean_device(data: dict, old: dict) -> dict:
         "defines": "\n".join(defines),
         "power": clean_power(data.get("power")),
         "espnow": data.get("espnow") is True,
+        "keep_gpio": data.get("keep_gpio") is True,
         "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
         "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
     }
@@ -779,6 +780,30 @@ class Firmware:
         self.sync.status.pop(mac, None)
         self.sync.changed(controller["host"])
 
+    async def measure(self, device_id: str) -> None:
+        """How far the voltage of a controller's chip drops while it uses WiFi. Takes up to ten seconds."""
+        mac = self.data["devices"][device_id]["mac"]
+        controller = next((c for c in await self.controllers() if mac and c["mac"] == mac), None)
+        if not controller or not controller["ours"]:
+            raise Invalid("The controller is not responding.")
+        url, session = f"http://{controller['host']}/better/voltage", self.app["http"]
+        try:
+            async with session.post(url) as response:
+                if response.status in (404, 501):
+                    raise Invalid("Only an ESP32 with Better WLED 1.21.0 or later can measure this.")
+                response.raise_for_status()
+            for _ in range(60):
+                await asyncio.sleep(0.25)  # often, so that it also has to send
+                async with session.get(url) as response:
+                    response.raise_for_status()
+                    below = int((await response.json(content_type=None))["below"])
+                if below >= 0:
+                    self.sync.voltage[mac] = {"below": below / 100, "at": int(time.time())}
+                    return
+        except (*NETWORK_ERRORS, KeyError, TypeError) as err:
+            raise Invalid("The controller stopped answering while it was measured. It may have restarted.") from err
+        raise Invalid("The controller did not finish measuring. Try again.")
+
     async def powered(self, device_id: str) -> str:
         """After its first start on a computer: install the normal firmware over WiFi, on its own power supply.
 
@@ -1197,7 +1222,7 @@ class Firmware:
             public["has_pin"] = device["mac"] in self.data["pins"]
             saved = self.sync.store.index(device_id)
             public["configuration"] = {
-                "saved": saved and saved["saved"], "outputs": self.sync.saved_outputs(device_id), "asked": self.sync.asked.get(device_id, 0), **self.sync.status.get(device["mac"], {}),
+                "saved": saved and saved["saved"], "outputs": self.sync.saved_outputs(device_id), "asked": self.sync.asked.get(device_id, 0), **self.sync.status.get(device["mac"], {}), "voltage": self.sync.voltage.get(device["mac"]),
             }
             public["image"] = image and {
                 "version": image["version"], "better": image.get("better", ""), "chip": image["chip"],
@@ -2210,6 +2235,8 @@ async def change(request: web.Request) -> web.Response:
             return web.json_response({"message": message})
         elif action in ("restart", "reset_gpio") and device_id in devices:
             await firmware.recover(device_id, reset=action == "reset_gpio")
+        elif action == "voltage" and device_id in devices:
+            await firmware.measure(device_id)
         elif action == "powered" and device_id in devices:
             try:
                 waiting = await firmware.powered(device_id)

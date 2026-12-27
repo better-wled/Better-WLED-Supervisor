@@ -161,11 +161,21 @@ void betterTrustInit(AsyncWebServer& server) {
     answer += home;
     answer += F("\",\"config\":\"");
     answer += betterSyncState();
+    if (betterSafeWithPins()) answer += F("\",\"testing\":\"voltage");
     answer += F("\",\"revision\":\"");
     answer += betterSyncRevision();
     answer += F("\",\"challenge\":\"");
     answer += challenge;
     answer += F("\"}");
+    AsyncWebServerResponse* response = request->beginResponse(200, F("application/json"), answer);
+    response->addHeader(F("Cache-Control"), F("no-store"));
+    request->send(response);
+  });
+  server.on("/better/voltage", HTTP_POST, [](AsyncWebServerRequest* request) { request->send(betterVoltageStart() ? 204 : 501); });
+  server.on("/better/voltage", HTTP_GET, [](AsyncWebServerRequest* request) {
+    String answer = F("{\"below\":");
+    answer += String(betterVoltage());
+    answer += F("}");
     AsyncWebServerResponse* response = request->beginResponse(200, F("application/json"), answer);
     response->addHeader(F("Cache-Control"), F("no-store"));
     request->send(response);

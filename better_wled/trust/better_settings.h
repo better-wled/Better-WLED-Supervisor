@@ -26,7 +26,7 @@ struct __attribute__((packed)) BetterSettings {
   uint8_t keyCount;
   uint8_t keys[BETTER_MAX_KEYS][BETTER_KEY_SIZE];
   char keyIds[BETTER_MAX_KEYS][17];
-  uint8_t laptop;         // 1: allow laptop mode, see betterLaptopStart
+  uint8_t laptop;         // 1: allow laptop mode, see betterLaptopStart. 2: a safe start for low voltage keeps the pins. 3: both
 };
 
 extern const BetterSettings betterBlock;  // in flash
@@ -51,3 +51,9 @@ void betterIgnoreLowVoltage();  // until the next start
 void betterSafeStart();
 void betterSafeLoop();
 const char* betterSafeReason();
+bool betterSafeWithPins();  // it ignores low voltage but uses its pins, for testing
+
+// better_voltage.cpp: false if this chip cannot do it.
+bool betterVoltageStart();
+void betterVoltageLoop();
+int betterVoltage();  // in hundredths of a volt, the lowest level it dropped below; 0: none, -1: not measured

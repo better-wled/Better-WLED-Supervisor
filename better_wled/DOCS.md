@@ -207,6 +207,17 @@ off, but it can use your WiFi. The Firmware page says why:
 - **It crashed with its GPIO settings:** choose **Reset GPIO settings**, then set up the LEDs again under **Config >
   LED & Hardware**. This also removes button and usermod settings. Your presets stay.
 
+For testing, tick **Keep GPIOs on in safe mode** under **Edit > Advanced** and update the controller. After failed starts
+because of low voltage, it then ignores the voltage but still uses its LEDs, buttons and relay. It can freeze or lose
+settings, so untick it when you are done. After a crash, the GPIOs are always off.
+
+### Measure the voltage
+
+**Measure voltage** on the Firmware page takes about ten seconds, and works on the original ESP32 with Better WLED 1.21.0 or later.
+The chip cannot measure its supply, but it can tell whether the voltage dropped below eight levels between about 2.43 and
+2.80 V, however short. The app shows the lowest one. A healthy board stays above all of them, near 3.3 V. It is the voltage
+of the chip itself, after the board's regulator, not that of your power supply or LEDs, and it is not exact.
+
 ### Locked controllers
 
 If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.

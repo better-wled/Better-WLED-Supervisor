@@ -305,6 +305,21 @@ class SyncTest(test_firmware.Base):
         await self.sync.check()
         self.assertNotEqual(self.sync.store.index("one")["revision"], revision)
 
+    async def test_safe_start_that_keeps_the_pins(self):
+        async def start(reset, keep):
+            process = await asyncio.create_subprocess_exec(
+                with_settings(self.program, [self.key], self.sync.listening, keep_gpio=keep), stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(self.flash), "RESET": reset})
+            out, _ = await process.communicate(b"boot\nchallenge\n")
+            state, answer = out.decode().splitlines()
+            return state.split()[0], json.loads(answer).get("testing")
+        self.put({"cfg.json": sync.shared_settings(LEDS)})
+        self.assertEqual([await start(r, True) for r in "-vv"], [("home", None)] * 3)
+        self.assertEqual(await start("v", True), ("home", "voltage"))
+        self.assertEqual(await start("c", True), ("crash", None))  # then only a start without pins helps
+        self.assertEqual(await start("-", True), ("home", None))
+        self.assertEqual([await start("v", False) for _ in range(3)], [("home", None)] * 2 + [("voltage", None)])
+
     async def test_safe_start(self):
         self.put({"cfg.json": b'{"id": {"name": "Desk"}}'})
         async def starts(*resets, **more):

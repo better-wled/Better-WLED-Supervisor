@@ -37,7 +37,7 @@ def block(
     return LAYOUT.pack(
         MARK, 1, *encoded[:5], *addresses, device.get("power") or 0, *encoded[5:], port or 0, len(keys),
         b"".join(der for der, _ in keys), b"".join(name.encode() + b"\0" for _, name in keys),
-        0,
+        2 if device.get("keep_gpio") else 0,
     )
 
 
@@ -56,7 +56,7 @@ def fill(firmware: bytes, settings: bytes) -> bytes:
 def install_mode(firmware: bytes) -> bytes:
     """Filled firmware for the first start on a computer, which may give too little power (trust/better_laptop.cpp)."""
     flag = firmware.index(MARK) + LAYOUT.size - 1
-    return seal(firmware[:flag] + b"\1" + firmware[flag + 1:])
+    return seal(firmware[:flag] + bytes([firmware[flag] | 1]) + firmware[flag + 1:])
 
 
 def seal(firmware: bytes) -> bytes:

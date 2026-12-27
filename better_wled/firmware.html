@@ -154,6 +154,8 @@
 		<div id="pin-part"><label>Settings PIN: <input type="password" name="new_pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="new-password"></label><br>
 		<i>Four digits. Anyone on your network can change a controller's settings directly, unless it has a PIN. This app remembers it.</i><br>
 		<div id="pin-clear"><label>Remove the PIN: <input type="checkbox" name="clear_pin"></label></div></div>
+		<div id="keep-gpio"><label>Keep GPIOs on in safe mode: <input type="checkbox" name="keep_gpio"></label><br>
+		<i>For testing. After three failed starts because of low voltage, the board ignores it and still uses its LEDs, buttons and relay. It can freeze or lose settings. After a crash, the GPIOs are always off.</i></div>
 		<h3>Build options</h3>
 		<i>Without these, ready-made firmware is installed within minutes. With any of them, this Home Assistant builds the firmware itself, which can take half an hour.</i><br>
 		<label>ESP-NOW Wireless: <input type="checkbox" name="espnow"></label><br>
@@ -394,6 +396,8 @@ function consoleOf(id) {
 
 /* In the list of boards, one with a known layout has its id after a colon. */
 const layoutOf = (value) => state.layouts.find((layout) => value === `:${layout.id}`);
+/* Only the first ESP32, with firmware that can. */
+const measures = (device, { better }) => state.boards.find((b) => b.id === device.board)?.chip === "ESP32" && Boolean(better) && better.localeCompare("1.21.0", "en", { numeric: true }) >= 0;
 function row(device, job) {
   const { id, controller, image } = device;
   const board = layoutOf(`:${device.layout}`)?.name || state.boards.find((b) => b.id === device.board)?.release || device.board;
@@ -417,13 +421,16 @@ function row(device, job) {
     else if (controller) buttons.push(button("Install again", "update"));
     if (!controller?.ours) buttons.push(button("Install over USB", () => openUsb(device)));
     if (controller) { const save = button("Save a copy", () => act(save, "backup", controller.mac)); buttons.push(save); }
+    if (controller?.ours && measures(device, controller)) buttons.push(button("Measure voltage", "voltage"));
     buttons.push(button("Edit", () => openEdit(device)));
   }
   const parts = [el("h3", { textContent: device.name }), el("p", { textContent: `${board}. ${status}` })];
-  const { saved, config, home } = device.configuration;
+  const { saved, config, home, testing, voltage } = device.configuration;
   if (safe) parts.push(el("p", { className: "warn", textContent: `It kept restarting because ${safe}. It now runs without its GPIOs, so the LEDs stay off. Restart tries again with the same settings.` }));
   else if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));
   else if (saved) parts.push(el("p", { textContent: `Configuration saved ${new Date(saved * 1000).toLocaleString()}.` }));
+  if (controller?.ours && testing) parts.push(el("p", { className: "warn", textContent: "It kept restarting because its voltage dropped too low. That is ignored now, and its GPIOs are on for testing." }));
+  if (controller?.ours && voltage) parts.push(el("p", { className: voltage.below ? "warn" : "", textContent: `${voltage.below ? `Voltage: it dropped below about ${voltage.below.toFixed(2)} V. It should stay near 3.3 V.` : "Voltage: it stayed above about 2.8 V."} Measured ${new Date(voltage.at * 1000).toLocaleTimeString()}.` }));
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
     parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : working ? "spin" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
@@ -511,13 +518,14 @@ function openEdit(device, fields = device || {}, now = {}) {
   const common = state.defaults.power;
   powers(edit.power, common ? `Global (${common / 4} dBm)` : "WLED's default (19.5 dBm)", fields.power);
   edit.espnow.checked = Boolean(fields.espnow);
-  $("advanced").open = Boolean(fields.espnow || fields.usermods || fields.defines);
+  edit.keep_gpio.checked = Boolean(device?.keep_gpio);
+  $("advanced").open = Boolean(device?.keep_gpio || fields.espnow || fields.usermods || fields.defines);
   $("ap-clear").hidden = !device?.has_ap_password;
   $("pin-part").hidden = !device?.controller?.ours || Boolean(now.usb);
   $("pin-clear").hidden = !device?.has_pin;
   secret(edit.new_pin, device?.has_pin);
   $("delete").hidden = !device || Boolean(now.usb);
-  $("edit-note").textContent = device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board or a build option also needs an update."
+  $("edit-note").textContent = device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board, safe mode or a build option also needs an update."
     : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that, unless you choose a QuinLED board.";
   $("submit").textContent = $("save").textContent = now.usb || now.convert || !device ? "Install" : "Save";
   show("edit");
@@ -526,6 +534,7 @@ function openEdit(device, fields = device || {}, now = {}) {
 edit.board.onchange = () => {
   const layout = layoutOf(edit.board.value), list = (pins) => pins.join(", ");
   $("install-mode").hidden = !flow.usb || !canInstallMode(layout?.board || edit.board.value);
+  $("keep-gpio").hidden = !canInstallMode(layout?.board || edit.board.value);
   $("board-hint").textContent = !layout ? flow.hint : `LEDs on GPIO ${list(layout.pins)}. ${layout.buttons.length > 1 ? "Buttons" : "Button"} on GPIO ${list(layout.buttons)}.${layout.relay < 0 ? "" : ` Relay on GPIO ${layout.relay}.`} Choose the type and number of LEDs later, under Config > LED & Hardware.`;
 };
 const canInstallMode = (board) => state.boards.find((b) => b.id === board)?.chip !== "ESP8266"; // it does not check its voltage
@@ -622,6 +631,7 @@ async function submit(pin, pins) {
     body.pins = !now.convert && layout.id !== editing?.layout && (!has || (pins ??= confirm(`Replace its LED, button and relay settings with those of the ${layout.name}? Cancel keeps the ones it has.`)));
   }
   body.espnow = edit.espnow.checked;
+  body.keep_gpio = edit.keep_gpio.checked && !$("keep-gpio").hidden;
   const installMode = edit.install_mode.checked && !$("install-mode").hidden;
   body.clear_ap_password = edit.clear_ap_password.checked;
   body.wifi = { ssid: edit.ssid.value, password: edit.password.value };

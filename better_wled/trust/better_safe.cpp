@@ -4,7 +4,8 @@
 // And LEDs that draw too much at once restart it as soon as they turn on. After a few of those starts in a
 // row it starts as in laptop mode: it uses no pin and ignores low voltage, because WiFi alone can already be too
 // much for a weak supply. Then the app can say why, and it can be fixed.
-// The next start is a normal one again.
+// The next start is a normal one again. For testing, a device can keep its pins when the voltage was too low, but
+// not when WLED crashed, because then only a start without them reaches the network.
 
 #include "wled.h"
 #include "better_trust.h"
@@ -25,6 +26,7 @@ constexpr unsigned long LASTED = 30000;        // ms; a start that takes this lo
 const char FAILURES[] = "/better.bad";         // how many, and why the last one; only written when it happens
 
 const char* safe = "";     // why it started without pins: "voltage" or "crash"
+bool withPins = false;
 bool counting = false;     // there is a file to remove
 bool running = false;
 unsigned long started = 0;
@@ -54,6 +56,7 @@ char lastReset() {
 }  // namespace
 
 const char* betterSafeReason() { return safe; }
+bool betterSafeWithPins() { return withPins; }
 
 void betterSafeStart() {
   if (betterLaptop) return;
@@ -80,14 +83,20 @@ void betterSafeStart() {
   counting = WLED_FS.exists(FAILURES);
   if (failures[0] < FAILED_STARTS) return;
   safe = failures[1] == 'v' ? "voltage" : "crash";
-  betterLaptop = true;
   betterIgnoreLowVoltage();
+  uint8_t option;
+  BETTER_GET(&option, laptop);
+  withPins = failures[1] == 'v' && (option == 2 || option == 3);
+  betterLaptop = !withPins;
 #ifndef BETTER_TEST
+  if (withPins) Serial.println(F("Safe start: it kept restarting, so low voltage is ignored. The GPIOs stay on, as chosen in Home Assistant"));
+  else
   Serial.println(F("Safe start: it kept restarting, so all GPIOs are off, low voltage is ignored and only WiFi is used"));
 #endif
 }
 
 void betterSafeLoop() {
+  betterVoltageLoop();
   if (!counting) return;
   if (!running) { running = true; started = millis(); }
   if (millis() - started < LASTED) return;

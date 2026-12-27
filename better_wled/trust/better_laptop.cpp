@@ -16,7 +16,7 @@ constexpr unsigned long LISTEN = 1500;
 static bool allowed() {
   uint8_t laptop;
   BETTER_GET(&laptop, laptop);
-  return laptop == 1;
+  return laptop == 1 || laptop == 3;
 }
 
 static uint32_t lowVoltage = 0;  // the detector's normal settings

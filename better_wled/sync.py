@@ -83,6 +83,11 @@ def outputs(settings: bytes) -> list:
 WITHOUT_PINS = ("laptop", "voltage", "crash")
 
 
+def said(answer: dict) -> dict:
+    """What the Firmware page shows of a controller's answer. testing: it ignores low voltage and uses its pins."""
+    return {key: answer.get(key, "") for key in ("config", "home", "testing")}
+
+
 class Store:
     """One folder per device: the files, and index.json with their hashes."""
 
@@ -147,6 +152,7 @@ class Sync:
         self.looking: dict[str, asyncio.Task] = {}  # by MAC address
         self.asked: dict[str, float] = {}  # by device: when it last came for its configuration
         self.status: dict[str, dict] = {}  # by MAC address: what a controller said about its configuration
+        self.voltage: dict[str, dict] = {}  # by MAC address: the last measurement
         self.port: int | None = PORT or 8098
         self.listening = 0
 
@@ -220,7 +226,7 @@ class Sync:
                 try:
                     async with self.lock:
                         answer = await self.firmware.ask_trust(device.host) or {}
-                    self.status[mac] = {"config": answer.get("config", ""), "home": answer.get("home", "")}
+                    self.status[mac] = said(answer)
                     if answer.get("config") in WITHOUT_PINS[1:]:
                         log.warning("%s kept restarting (%s), so it runs without its GPIOs", device.name, answer["config"])
                 except Exception as err:  # noqa: BLE001 - the regular check asks again
@@ -295,7 +301,7 @@ class Sync:
                 raise ValueError("a backup is being restored")
             answer = await self.firmware.ask_trust(host)
             mac = self.firmware.data["devices"][device_id]["mac"]
-            self.status[mac] = {"config": (answer or {}).get("config", ""), "home": (answer or {}).get("home", "")}
+            self.status[mac] = said(answer or {})
             if answer and answer.get("config") in WITHOUT_PINS:
                 return True  # it runs without its pins, so what is saved here stays
             index = self.store.index(device_id)
