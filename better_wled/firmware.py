@@ -64,7 +64,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.30.0"
+BETTER_VERSION = "1.31.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -291,7 +291,13 @@ DEFAULTS = (
     ("wled00/wled.cpp", r"(\nvoid WLED::loop\(\)\s*\{\n)(?:  betterSafeLoop\(\);\n)?", r"\1  betterSafeLoop();\n"),
     # ESP-NOW Ring follows the WiFi. On an ESP32, setting that up anew takes ESP-NOW down.
     ("wled00/wled.cpp", r"(\nvoid WLED::initConnection\(\)\s*\{\n)(?:  betterRingStop\(\);\n)?", r"\1  betterRingStop();\n"),
-    ("wled00/wled.cpp", r"(?:  betterRingStart\(\);\n)?(\}\n\nvoid WLED::initInterfaces\(\))", r"  betterRingStart();\n\1"),
+    ("wled00/wled.cpp", r"(?:  betterRingStart\(\);\n)?(?:  betterWifiStarted\(\);\n)?(\}\n\nvoid WLED::initInterfaces\(\))",
+     r"  betterRingStart();\n  betterWifiStarted();\n\1"),
+    # After a crash the radio stays on, because starting it takes the most power.
+    ("wled00/wled.cpp", r"\n(?:  const bool keepRadio = betterKeepRadio\(\);\n  if \(!keepRadio\))?  WiFi\.disconnect\(true\); // close old connections",
+     r"\n  const bool keepRadio = betterKeepRadio();\n  if (!keepRadio)  WiFi.disconnect(true); // close old connections"),
+    ("wled00/wled.cpp", r"\n(?:  if \(!keepRadio\) \{\n)?  WiFi\.mode\(WIFI_MODE_NULL\);\n(  apActive = false;.*\n)(?:  \}\n)?",
+     r"\n  if (!keepRadio) {\n  WiFi.mode(WIFI_MODE_NULL);\n\1  }\n"),
     ("wled00/pin_manager.cpp", r'#include "pin_manager.h"\n(?:#include "better_settings.h"\n)?',
      '#include "pin_manager.h"\n#include "better_settings.h"\n'),
     ("wled00/pin_manager.cpp",

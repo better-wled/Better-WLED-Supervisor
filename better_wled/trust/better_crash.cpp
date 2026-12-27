@@ -103,6 +103,8 @@ void betterCrashStart() {
   betterLog(line);
 }
 
+bool betterCrashed() { return crash.mark == MARK; }
+
 void betterCrashLoop() {
   static uint32_t asked = 0;
   if (!noted) return;
@@ -130,5 +132,6 @@ void betterCrashStart() {
 void betterCrashStart() {}
 #endif
 void betterCrashLoop() {}
+bool betterCrashed() { return false; }
 
 #endif

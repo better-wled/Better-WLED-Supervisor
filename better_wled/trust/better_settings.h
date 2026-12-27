@@ -61,6 +61,11 @@ void betterLogStart();
 void betterLogLoop();
 void betterCrashStart();
 void betterCrashLoop();
+bool betterCrashed();     // since the power was turned on, as far as it knows
+void betterGentleStart();
+bool betterKeepRadio();
+void betterWifiStarted();
+void betterGentleLoop();
 void betterLog(const char* line);
 void betterLogSaw(const uint8_t* data, size_t size);  // on the serial port
 void betterLogError(uint8_t code);  // one of WLED's

@@ -61,7 +61,7 @@ bool betterSafeWithPins() { return withPins; }
 
 void betterSafeStart() {
   betterLogStart();
-  if (betterLaptop) return;
+  if (betterLaptop) { betterGentleStart(); return; }
   uint8_t failures[2] = {0, 0};
   if (File file = WLED_FS.open(FAILURES, "r")) {
     if (file.read(failures, 2) != 2) failures[0] = 0;
@@ -82,6 +82,7 @@ void betterSafeStart() {
       }
     }
   }
+  if (failures[0] || betterCrashed()) betterGentleStart();
   counting = WLED_FS.exists(FAILURES);
   if (failures[0] < FAILED_STARTS) return;
   safe = failures[1] == 'v' ? "voltage" : "crash";
@@ -101,6 +102,7 @@ void betterSafeLoop() {
   betterVoltageLoop();
   betterLogLoop();
   betterRingLoop();
+  betterGentleLoop();
   if (!counting) return;
   if (!running) { running = true; started = millis(); }
   if (millis() - started < LASTED) return;

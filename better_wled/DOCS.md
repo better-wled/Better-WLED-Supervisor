@@ -238,6 +238,11 @@ For testing, tick **Keep GPIOs on in safe mode** under **Edit > Advanced** and u
 because of low voltage, it then ignores the voltage but still uses its LEDs, buttons and relay. It can freeze or lose
 settings, so untick it when you are done. After a crash, the GPIOs are always off.
 
+**Gentle start:** after a crash or a low voltage, an ESP32 runs its processor at 160 instead of 240 MHz, and at 80 MHz while
+its WiFi starts, because that is when it needs the most power. It also keeps the radio on when the WiFi is lost. Effects with
+many LEDs can be a little slower. The **Console** says so, and it ends when you cut the power. It can help a weak power supply,
+but does not replace a good one.
+
 ### ESP-NOW Ring: controllers with weak WiFi
 
 Tick **ESP-NOW Ring** under **Global options**, save, then choose **Reflash all**. You can also tick it when you set up a new

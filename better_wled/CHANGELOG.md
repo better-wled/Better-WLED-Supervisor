@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.31.0
+
+- **Gentle start** for an ESP32 with a weak power supply, such as one that crashes when its WiFi starts or is lost. After a
+  crash or a low voltage, the processor is slower while the radio starts, and the radio is no longer restarted each time the
+  WiFi is lost. It turns on by itself, and off when the power is cut
+
+This is new firmware, so update your controllers. You can do that over WiFi.
+
 ## 1.30.0
 
 - A controller now remembers its last crash until its power is cut, and shows it in the **Console** over WiFi. So you no

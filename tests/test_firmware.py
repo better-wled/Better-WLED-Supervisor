@@ -83,6 +83,9 @@ void WLED::loop()
 
 void WLED::initConnection()
 {
+  WiFi.disconnect(true); // close old connections
+  WiFi.mode(WIFI_MODE_NULL);
+  apActive = false;
   ws.onEvent(wsEvent);
 }
 
@@ -404,7 +407,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.30.0", "1ec0c511c86b5cc6"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.31.0", "70a451af71b3e7e8"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -1174,7 +1177,9 @@ class FirmwareTest(Base):
         self.assertIn("if (false && aOtaEnabled) ArduinoOTA", changed["wled.cpp"])
         # Laptop mode: no pin is claimed and nothing is saved.
         self.assertEqual(changed["wled.cpp"].count("betterLaptopStart();"), 1)
-        self.assertIn("void WLED::initConnection()\n{\n  betterRingStop();\n  ws.onEvent(wsEvent);\n  betterRingStart();\n}\n", changed["wled.cpp"])
+        self.assertIn("void WLED::initConnection()\n{\n  betterRingStop();\n  const bool keepRadio = betterKeepRadio();\n"
+                      "  if (!keepRadio)  WiFi.disconnect(true); // close old connections\n  if (!keepRadio) {\n  WiFi.mode(WIFI_MODE_NULL);\n"
+                      "  apActive = false;\n  }\n  ws.onEvent(wsEvent);\n  betterRingStart();\n  betterWifiStarted();\n}\n", changed["wled.cpp"])
         self.assertIn("void WLED::loop()\n{\n  betterSafeLoop();\n  handleTime", changed["wled.cpp"])
         self.assertEqual(changed["pin_manager.cpp"].count("if (betterLaptop) return false;"), 2)
         self.assertEqual(changed["cfg.cpp"].count("if (betterLaptop)"), 1)

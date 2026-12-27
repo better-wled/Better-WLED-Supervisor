@@ -370,6 +370,7 @@ static void getOrWait() {
   startNetwork();
   while (millis() - started < BETTER_PATIENCE) {
     if (online()) {
+      betterWifiStarted();
       const Result result = getConfiguration();
       if (result == READY) { state = "home"; return; }
       // Home Assistant has nothing for this device yet, so there is nothing to wait for.
@@ -389,6 +390,7 @@ static void getOrWait() {
 void betterSync() {
   betterSafeStart();
   getOrWait();
+  betterWifiStarted();
   betterLog(!strcmp(state, "home") ? "Configuration: from Home Assistant" : !strcmp(state, "stored") ? "Configuration: its own copy" : "Configuration: none yet, so no pins are used");
   networkReady();
 }
