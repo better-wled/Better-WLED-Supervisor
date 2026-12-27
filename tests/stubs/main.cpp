@@ -28,6 +28,20 @@ int main() {
       std::cout << betterSyncState() << " " << (*betterSyncRevision() ? betterSyncRevision() : "-") << " " << millis() - started << std::endl;
       continue;
     }
+    if (what == "serial") {  // as hex
+      std::string said;
+      for (size_t i = 0; i < signature.size(); i += 2) said += (char)std::stoi(signature.substr(i, 2), nullptr, 16);
+      betterLogSaw((const uint8_t*)said.data(), said.size());
+      std::cout << "ok" << std::endl;
+      continue;
+    }
+    if (what == "error") { errorFlag = std::stoi(signature); wifiWorks = true; betterSafeLoop(); errorFlag = 0; std::cout << "ok" << std::endl; continue; }
+    if (what == "log") {
+      if (signature != "-") request.parameters["after"].text.assign(signature.c_str());
+      server.handlers["/better/log"](&request);
+      std::cout << request.answer << "." << std::endl;
+      continue;
+    }
     if (signature != "-") request.parameters["signature"].text.assign(signature.c_str());
     if (what == "revision") {
       request.parameters["revision"].text.assign(hex.c_str());

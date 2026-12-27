@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.22.0
+
+- New button next to **Info**: a console that shows what a controller says on its serial port, over WiFi
+- That button also shows when something is wrong, with an icon, a colour and a word, such as **Brownout** or **Memory**. An
+  error without its own icon shows a white exclamation mark on red. It uses WLED's errors and the serial output
+- Fixed: after **Not now**, newer versions were not offered for a day either. **Don't ask again** hid all later updates;
+  now it only applies to that version
+- The console needs the new Better WLED firmware on the controller. The app offers the update
+
 ## 1.21.0
 
 - **Measure voltage**, on the Firmware page: shows about how far the voltage of an ESP32's chip drops while it runs, to

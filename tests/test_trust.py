@@ -26,7 +26,7 @@ def compile_device(tmp: pathlib.Path) -> pathlib.Path:
         shutil.copy(code / header, tmp)
     subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", tmp / "ecc.o"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}",
-                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", code / "better_safe.cpp", code / "better_voltage.cpp", stubs / "main.cpp", tmp / "ecc.o",
+                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", code / "better_safe.cpp", code / "better_voltage.cpp", code / "better_log.cpp", stubs / "main.cpp", tmp / "ecc.o",
                     "-o", tmp / "device"], check=True)
     return tmp / "device"
 
@@ -177,6 +177,39 @@ class DeviceTest(unittest.TestCase):
         # Leaks are only from the stand-in for the hash.
         self.device = subprocess.Popen([self.program], stdin=subprocess.PIPE, text=True,
                                        stdout=subprocess.PIPE, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(self.tmp)})
+
+    def log(self, after="-"):
+        self.device.stdin.write(f"log {after}\n")
+        self.device.stdin.flush()
+        about, lines = json.loads(self.device.stdout.readline()), []
+        while (line := self.device.stdout.readline().rstrip("\n")) != ".":
+            self.assertRegex(line, r"^\d+ ")
+            lines.append(line.split(" ", 1)[1])
+        return about, lines
+
+    def tell(self, line):
+        self.device.stdin.write(line + "\n")
+        self.device.stdin.flush()
+        self.assertEqual(self.device.stdout.readline(), "ok\n")
+
+    def test_console_over_wifi(self):
+        self.tell("serial " + b"one \"q\"\r\ntw".hex())
+        self.tell("serial " + b"o\n\xc9\xda\x00led data\nIMPROV\x01\n\n".hex())
+        about, lines = self.log()
+        self.assertEqual(lines, ['one "q"', "two"])
+        self.assertEqual(self.log(about["next"])[1], [])
+        for code in ("8", "8", "91"):
+            self.tell(f"error {code}")
+        about, lines = self.log(about["next"])
+        self.assertEqual((lines, about["errors"]), (["WLED error 8", "WiFi connected", "WLED error 91"], [8, 91]))
+        for n in range(100):  # more than is kept: only whole lines, the newest
+            self.tell("serial " + f"line {n}\n".encode().hex())
+        for after in ("0", "99999999"):  # the last is from before a restart
+            _, lines = self.log(after)
+            self.assertEqual(lines[-1], "line 99")
+            self.assertEqual(lines[1:], [f"line {n}" for n in range(101 - len(lines), 100)])
+        self.tell("serial " + (b"x" * 1000 + b"\n").hex())
+        self.assertEqual(self.log()[1][-1], "x" * 160)
 
     def tearDown(self):
         self.device.stdin.close()

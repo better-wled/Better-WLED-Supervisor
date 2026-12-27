@@ -24,7 +24,13 @@
     @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) { .top .btnwrap .better-pick button { width: 100%; padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) and (min-width: 640px) { .better-pick { max-width: 160px; } }
-    @media (max-width: 639px) { .top .btnwrap button { width: 16.6%; } .top .btnwrap .better-pick { width: 100%; max-width: none; } .top .btnwrap .better-pick button { display: flex; justify-content: center; gap: 8px; } }
+    @media (max-width: 639px) { .top .btnwrap button { width: 14.28%; } .top .btnwrap .better-pick { width: 100%; max-width: none; } .top .btnwrap .better-pick button { display: flex; justify-content: center; gap: 8px; } }
+    .better-status .icons { height: 24px; vertical-align: top; }
+    .better-status .icons svg { box-sizing: border-box; border-radius: 6px; }
+    .better-status .tab-label { white-space: nowrap; }
+    @media (max-width: 1023px) { .better-status .tab-label { font-size: 12px; line-height: 20px; } }
+    .better-issue { margin: 8px 0; text-align: left; }
+    .better-issue b { display: inline-block; margin-right: 8px; padding: 1px 8px; border-radius: 6px; color: #fff; }
     .better-logo { position: relative; width: max-content; max-width: 100%; margin: 0 auto; }
     .better-banner { position: absolute; right: -24px; top: 1px; width: 60px; transform: rotate(30deg); background: #ffd400; color: #111; font: bold 12px/16px Verdana, sans-serif; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,.6); pointer-events: none; }
     .better-overlay { position: fixed; inset: 0; z-index: 10001; /* above WLED's own pop-up */ display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.7); }
@@ -53,6 +59,7 @@
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
     if (document.activeElement === select && select.options.length) return; // do not change an open list
     started = devices.find((device) => device.id === id)?.started;
+    drawStatus();
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
     select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
@@ -69,12 +76,176 @@
     location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
   };
 
-  /* Power, Peek, Timer, Sync, PC Mode, Info, Config, and the controllers. */
+  /* Power, Peek, Timer, Sync, PC Mode, Info, the console, Config, and the controllers. */
   function arrange(toolbar) {
     const config = [...toolbar.children].find((button) => /settings/.test(button.getAttribute("onclick")));
     const order = ["buttonPower", "buttonSr", "buttonNl", "buttonSync", "buttonPcm", "buttonI"].map((name) => document.getElementById(name));
+    order.push(statusButton);
     toolbar.prepend(...[...order, config].filter(Boolean));
     toolbar.append(picker);
+  }
+
+  /* --- The console and what is wrong, next to Info --- */
+  const draw = (paths) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
+  const ICONS = {
+    console: draw('<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/>'),
+    bolt: draw('<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>'),
+    crash: draw('<path d="M12 5a5 5 0 0 0-5 5v5a5 5 0 0 0 10 0v-5a5 5 0 0 0-5-5zM12 10v9M8 5L6 3M16 5l2-2M7 12H3M21 12h-4M7 16l-3 2M17 16l3 2"/>'),
+    memory: draw('<rect x="3" y="7" width="18" height="9" rx="1"/><path d="M7 16v3M12 16v3M17 16v3M8 10v3M12 10v3M16 10v3"/>'),
+    file: draw('<path d="M6 3h8l4 4v14H6zM14 3v4h4M10 12l4 5M14 12l-4 5"/>'),
+    restart: draw('<path d="M19 12a7 7 0 1 1-2-5M19 4v4h-4"/>'),
+    plug: draw('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>'),
+    leds: draw('<path d="M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0l-1 2H9z"/>'),
+    heat: draw('<path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0zM12 9v8"/>'),
+    unknown: draw('<path d="M12 5v9M12 18.5v.5"/>'),
+  };
+  /* Everything with its own icon, colour and text, the worst first. codes: WLED's errors. line: what the serial port says. */
+  const KNOWN = [
+    { id: "brownout", icon: "bolt", colour: "#c75300", text: "Brownout", codes: [32, 91], reset: "v", config: "voltage", line: /brownout detector was triggered/i, why: "The voltage dropped too low and the chip restarted. Check the power supply and the cable." },
+    { id: "crash", icon: "crash", colour: "#a3129b", text: "Crash", codes: [90], reset: "c", config: "crash", line: /guru meditation|abort\(\) was called|assert failed|stack canary|watchdog got triggered/i, why: "WLED crashed and restarted." },
+    { id: "hot", icon: "heat", colour: "#b3261e", text: "Too hot", codes: [30], why: "The temperature is too high." },
+    { id: "current", icon: "bolt", colour: "#b3261e", text: "Overload", codes: [31], why: "The LEDs draw too much current." },
+    { id: "install", icon: "plug", colour: "#1b5fa8", text: "Install", config: "laptop", why: "It started in Install Mode, so the LEDs are off. Unplug it and plug it into its power supply." },
+    { id: "memory", icon: "memory", colour: "#7a5c00", text: "Memory", codes: [3, 7, 8, 33, 34, 35, 37], line: /out of memory|alloc(?:ation)? failed/i, why: "It is short of memory. Use fewer LEDs, segments or usermods." },
+    { id: "files", icon: "file", colour: "#7a5c00", text: "Storage", codes: [10, 11, 19], why: "It could not read or save a file. Its storage may be full." },
+    { id: "settings", icon: "file", colour: "#7a5c00", text: "Settings", codes: [9], why: "It could not read its settings or a command." },
+    { id: "preset", icon: "file", colour: "#7a5c00", text: "Preset", codes: [12], why: "It tried to load a preset that does not exist." },
+    { id: "remote", icon: "file", colour: "#7a5c00", text: "Remote", codes: [13, 14], why: "The file with the commands of its remote control is missing." },
+    { id: "restart", icon: "restart", colour: "#1b5fa8", text: "Restart", codes: [100], why: "Restart it to use the changed settings." },
+    { id: "power", icon: "restart", colour: "#1b5fa8", text: "Power off", codes: [101], why: "Turn its power off and on to use the changed settings." },
+  ];
+  const NO_LEDS = { id: "leds", icon: "leds", colour: "#1b5fa8", text: "No LEDs", why: "No LEDs are set up. Add them under Config > LED & Hardware." };
+  const UNKNOWN = { icon: "unknown", colour: "#d00000", text: "" };
+  const SERIAL_ERROR = /^E \(\d+\)|^\[ *\d*\]\[E\]|\b(?:fatal|panic)\b/i;
+
+  const statusLabel = make("p", { className: "tab-label" });
+  const statusIcon = make("i", { className: "icons" });
+  const statusButton = make("button", { type: "button", className: "better-status", onclick: openConsole }, statusIcon, statusLabel);
+  const now = { boot: 0, next: 0, lines: [], codes: new Set(), said: new Map(), reset: "", config: "", up: 0, at: 0, old: false, away: false };
+  let view; // while the console is open
+
+  function issues() {
+    const found = new Map(), codes = new Set(now.codes), config = now.config || started;
+    const add = (issue) => found.set(issue.id, issue);
+    const noLeds = typeof lastinfo === "object" && lastinfo?.leds?.count === 0;
+    if (noLeds && codes.delete(8) && !["laptop", "voltage", "crash"].includes(config)) add(NO_LEDS);
+    for (const known of KNOWN) {
+      if ((known.reset && known.reset === now.reset) || (known.config && known.config === config) || now.said.has(known.id)) add(known);
+      for (const code of known.codes || []) if (codes.delete(code)) add(known);
+    }
+    for (const code of codes) add({ ...UNKNOWN, id: `error ${code}`, why: `WLED reports error ${code}.` });
+    if (now.said.has("?")) add({ ...UNKNOWN, id: "?", why: now.said.get("?") });
+    const order = (issue) => { const at = KNOWN.indexOf(issue); return at >= 0 && at < 4 ? at : issue.icon === "unknown" ? 4 : 5 + at; };
+    return [...found.values()].sort((a, b) => order(a) - order(b));
+  }
+  /* What was cleared stays away until the controller starts again. */
+  const SEEN = "better-status-seen";
+  function cleared() {
+    try { const { boot, ids } = JSON.parse(localStorage.getItem(SEEN)); return boot === now.boot ? ids : []; } catch { return []; }
+  }
+
+  function drawStatus() {
+    const seen = cleared(), all = issues().filter((issue) => !seen.includes(issue.id)), worst = all[0];
+    const shown = worst || { icon: "console", text: "Console" };
+    if (statusButton.dataset.shown !== `${worst?.id}`) {
+      statusButton.dataset.shown = `${worst?.id}`;
+      statusIcon.innerHTML = ICONS[shown.icon];
+      Object.assign(statusIcon.firstChild.style, worst ? { background: worst.colour, color: "#fff", padding: "3px" } : {});
+      statusLabel.textContent = shown.text || "\u00a0";
+    }
+    statusButton.title = worst ? worst.why : "Console";
+    statusButton.setAttribute("aria-label", worst ? `Console. ${worst.text || "Error"}: ${worst.why}` : "Console");
+    if (!view) return;
+    view.list.replaceChildren(...all.map((issue) => {
+      const name = make("b", { textContent: issue.text || "!" });
+      name.style.background = issue.colour;
+      return make("p", { className: "better-issue" }, name, issue.why);
+    }));
+    const info = typeof lastinfo === "object" && lastinfo || {}, minutes = Math.floor((now.up + Date.now() - now.at) / 60000);
+    view.about.textContent = now.away ? "It is not responding." : [
+      now.up && `On for ${minutes >= 1440 ? `${Math.floor(minutes / 1440)} days` : minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}.`,
+      info.wifi && `WiFi signal ${info.wifi.signal}%.`,
+      info.leds?.pwr > 0 && `LEDs about ${info.leds.pwr} mA. WLED calculates that from their colours; it is not measured.`,
+    ].filter(Boolean).join(" ");
+  }
+
+  const clock = (at) => new Date(at).toLocaleTimeString([], { hour12: false });
+  function say(line) {
+    now.lines.push(line);
+    now.lines.splice(0, now.lines.length - 1000);
+    view?.console?.write(line);
+  }
+  /* One line of the controller: "<ms since its start> <text>". */
+  function hear(raw) {
+    const [, ms, line] = /^(\d+) (.*)$/.exec(raw) || [];
+    if (line === undefined) return;
+    const known = KNOWN.find((issue) => issue.line?.test(line)), code = /^WLED error (\d+)$/.exec(line)?.[1];
+    if (known) now.said.set(known.id, line); else if (SERIAL_ERROR.test(line)) now.said.set("?", line);
+    const why = code && KNOWN.find((issue) => issue.codes?.includes(Number(code)))?.why;
+    say(`${clock(now.at - now.up + Number(ms))} ${line}${why && code !== "8" ? `: ${why}` : ""}`);
+  }
+
+  async function listen() {
+    try {
+      const response = await fetch(`${root}/d/${encodeURIComponent(id)}/better/log?after=${now.next}`, { cache: "no-store" });
+      if (response.status === 502) throw new Error();
+      const text = response.ok ? await response.text() : "", end = text.indexOf("\n");
+      let about;
+      try { about = JSON.parse(text.slice(0, end)); } catch { /* not an answer of this */ }
+      if (!about?.boot) { now.old = true; now.away = false; return; }
+      if (now.boot && now.boot !== about.boot) {
+        say("--- It started again ---");
+        Object.assign(now, { boot: about.boot, next: 0, said: new Map(), codes: new Set() });
+        return listen();
+      }
+      Object.assign(now, { boot: about.boot, next: about.next, up: about.up, at: Date.now(), reset: about.reset, config: about.config, away: false });
+      about.errors.forEach((code) => now.codes.add(code));
+      text.slice(end + 1).split("\n").forEach(hear);
+    } catch {
+      if (!now.away && view) say(`${clock(Date.now())} Not responding…`);
+      now.away = true;
+    } finally { drawStatus(); }
+  }
+  let listening = 0; // the last loop; opening the console starts a faster one
+  async function keepListening() {
+    const mine = ++listening;
+    while (mine === listening && !now.old) {
+      if (!document.hidden) await listen();
+      if (mine !== listening) return;
+      await pause(view ? 1000 : 15000);
+    }
+  }
+
+  async function openConsole() {
+    if (view) return;
+    const list = make("div"), about = make("p"), place = make("div"), copied = () => { copy.textContent = "Copied"; setTimeout(() => { copy.textContent = "Copy"; }, 1500); };
+    const copy = button("Copy", async () => {
+      const all = now.lines.join("\n");
+      try { await navigator.clipboard.writeText(all); } catch { // plain http
+        const area = make("textarea", { value: all }); box.append(area); area.select(); document.execCommand("copy"); area.remove();
+      }
+      copied();
+    });
+    const clear = button("Clear", () => {
+      localStorage.setItem(SEEN, JSON.stringify({ boot: now.boot, ids: [...cleared(), ...issues().map((issue) => issue.id)] }));
+      now.lines.length = 0;
+      view.console?.clear();
+      drawStatus();
+    });
+    const close = () => { overlay.remove(); view = null; document.removeEventListener("keydown", escape); statusButton.focus(); };
+    const escape = (event) => { if (event.key === "Escape") close(); };
+    const overlay = dialog("Console", list, about, place, make("div", { className: "better-buttons" }, copy, clear, button("Close", close)));
+    const box = overlay.firstChild;
+    document.addEventListener("keydown", escape);
+    view = { list, about };
+    drawStatus();
+    const { Console } = await import(`${root}/firmware/usb/console.js`).catch(() => ({}));
+    if (!view || !Console) return;
+    view.console = new Console();
+    place.append(view.console.element);
+    view.console.write(...now.lines);
+    if (now.old) view.console.write("This controller cannot send its serial output yet. It needs Better WLED 1.22.0 or later.");
+    else keepListening();
   }
 
   /* --- WLED's Info page, for controllers with Better WLED ---
@@ -103,6 +274,8 @@
       crash: "The LEDs are off: it crashed with its GPIO settings. The Firmware page says what to do.",
     };
     if (original) window.showToast = (text, ...more) => {
+      const code = /^(?:Error|Note) (\d+):/.exec(text)?.[1];
+      if (code) { now.codes.add(Number(code)); drawStatus(); }
       const none = /^Error 8:/.test(text) && typeof lastinfo === "object" && lastinfo.leds?.count === 0;
       return none ? original(why[started] || "No LEDs are set up. Add them under Config > LED & Hardware.") : original(text, ...more);
     };
@@ -182,7 +355,7 @@
       text("Your settings and presets are copied to Home Assistant first, and stay as they are."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
       pinRow,
-      make("label", {}, never, " Don't ask again for this controller"),
+      make("label", {}, never, install ? " Don't ask again for this controller" : " Don't ask again for this version"),
       ...(info.failed ? [text(`Last time: ${info.failed}`)] : []),
       alert, make("div", { className: "better-buttons" }, ...buttons),
     );
@@ -241,8 +414,10 @@
       brand();
       explain();
       ask();
+      drawStatus();
+      setTimeout(keepListening, 3000); // after WLED's own requests
     }
     list();
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) list(); });
+    document.addEventListener("visibilitychange", () => { if (document.hidden) return; list(); if (!place && !shown) ask(); });
   });
 })();

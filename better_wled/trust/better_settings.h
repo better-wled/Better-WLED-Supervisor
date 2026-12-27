@@ -53,6 +53,14 @@ void betterSafeLoop();
 const char* betterSafeReason();
 bool betterSafeWithPins();  // it ignores low voltage but uses its pins, for testing
 
+// better_log.cpp: what the controller said, for the app's console.
+char betterLastReset();  // 'v': the voltage was too low, 'c': WLED crashed, 'r': it was restarted, '-': anything else
+void betterLogStart();
+void betterLogLoop();
+void betterLog(const char* line);
+void betterLogSaw(const uint8_t* data, size_t size);  // on the serial port
+void betterLogError(uint8_t code);  // one of WLED's
+
 // better_voltage.cpp: false if this chip cannot do it.
 bool betterVoltageStart();
 void betterVoltageLoop();

@@ -15,6 +15,7 @@ String betterKeyIds(const char* quote);  // of the trusted keys, with commas bet
 // better_sync.cpp: get the configuration from Home Assistant, before WLED uses any pin.
 void betterSync();
 const char* betterSyncState();
+void betterLogAnswer(AsyncWebServerRequest* request);  // better_log.cpp
 const char* betterSyncRevision();
 bool betterSyncAccept(const char* revision);
 

@@ -60,6 +60,7 @@ class FakeWLED:
         self.locked = False
         self.update_locked = False
         self.other_network = False
+        self.log = None  # what /better/log answers: the first line, and the others
         self.volts = None  # its answers while it measures; none: it cannot
         self.keys = []  # the public keys its firmware trusts; none: regular WLED
         self.challenge = ""
@@ -148,6 +149,10 @@ class FakeWLED:
             known = {"device": self.device, "home": "192.0.2.1", "config": self.started, "revision": self.revision}
             return web.json_response({"keys": [trust.key_id(key) for key in self.keys], "challenge": self.challenge,
                                       **(known if self.syncs else {})})
+        if path == "/better/log" and self.log is not None:
+            about, lines = self.log
+            return web.Response(text=json.dumps({**about, "next": len(lines)}) + "\n" + "".join(
+                f"{line}\n" for line in lines[int(request.query.get("after", 0)):]))
         if path == "/better/voltage" and self.keys:
             if self.volts is None:
                 return web.Response(status=501)

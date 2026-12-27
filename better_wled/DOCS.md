@@ -198,6 +198,18 @@ WiFi while the installer is connected. Once it is on your network, unplug it, pl
 If the voltage drops very low, the board can still crash; try a shorter cable or a hub with its own power supply. The ESP8266 does
 not check its voltage, so it does not have this.
 
+### The console and status
+
+The button next to **Info** opens a console with what the controller says on its serial port, over WiFi. It needs Better WLED
+1.22.0 or later. When something is wrong, the button shows it, such as **Brownout**, **Crash** or **Memory**; an exclamation
+mark on red is an error that has no icon of its own. **Clear** hides it until the controller starts again.
+
+- WLED prints little itself. The app adds why the controller started, its WiFi and WLED's errors.
+- The controller keeps only its latest lines, and forgets them when it restarts. After that, the console still says why it
+  restarted, but not what it printed just before. For that, use the **Serial console** over USB.
+- Boards that use the chip's own USB for serial, such as some with an ESP32-C3 or S3, only show the lines that Better WLED adds.
+- The current of the LEDs is calculated by WLED from their colours. It is not measured.
+
 ### A controller that keeps restarting
 
 If a controller fails to start three times in a row, it starts without its GPIOs and ignores low voltage: the LEDs stay

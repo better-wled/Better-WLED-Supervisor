@@ -26,6 +26,9 @@ inline unsigned long millis() {
 }
 inline void delay(int ms) { std::this_thread::sleep_for(std::chrono::microseconds(50 * ms)); }
 inline void yield() {}
+inline unsigned char errorFlag = 0;
+inline bool wifiWorks = false;
+#define WLED_CONNECTED wifiWorks
 
 // The controller's storage is the folder $FILES.
 struct File {

@@ -55,10 +55,12 @@ char lastReset() {
 
 }  // namespace
 
+char betterLastReset() { return lastReset(); }
 const char* betterSafeReason() { return safe; }
 bool betterSafeWithPins() { return withPins; }
 
 void betterSafeStart() {
+  betterLogStart();
   if (betterLaptop) return;
   uint8_t failures[2] = {0, 0};
   if (File file = WLED_FS.open(FAILURES, "r")) {
@@ -97,6 +99,7 @@ void betterSafeStart() {
 
 void betterSafeLoop() {
   betterVoltageLoop();
+  betterLogLoop();
   if (!counting) return;
   if (!running) { running = true; started = millis(); }
   if (millis() - started < LASTED) return;

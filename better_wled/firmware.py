@@ -62,7 +62,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.21.0"
+BETTER_VERSION = "1.22.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -252,6 +252,10 @@ DEFAULTS = (
     # Home Assistant and the controllers are often on separate networks (VLANs). WLED still refuses
     # updates from public addresses.
     ("wled00/wled.h", r"(bool otaSameSubnet\s+_INIT\()\w+\)", r"\1false)"),
+    # WLED forgets an error once it told a page; note it for the console.
+    ("wled00/json.cpp", r'#include "wled.h"\n(?:#include "better_settings.h"\n)?', '#include "wled.h"\n#include "better_settings.h"\n'),
+    ("wled00/json.cpp", r'if \(errorFlag\) \{(?:betterLogError\(errorFlag\); )?root\["error"\]',
+     'if (errorFlag) {betterLogError(errorFlag); root["error"]'),
     # Check the signature of an update before anything else is done with it.
     ("wled00/ota_update.cpp", r'#include "wled.h"\n(?:#include "better_trust.h"\n)?',
      '#include "wled.h"\n#include "better_trust.h"\n'),
@@ -360,7 +364,9 @@ def override_ini(device: dict) -> str:
     board = device["board"]
     without = [*WITHOUT, *([] if device.get("espnow") else ["ESPNOW"])]
     lines = [f"[env:better_{board}]", f"extends = env:{board}", f"build_flags = ${{env:{board}.build_flags}}",
-             *(f"  -D WLED_DISABLE_{feature}" for feature in without)]
+             *(f"  -D WLED_DISABLE_{feature}" for feature in without),
+             # So that better_log.cpp sees what is printed. Each chip has its own names; the others do nothing.
+             *(f"  -Wl,--wrap={name}" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char"))]
     if device["defines"]:
         lines += [f"  -D {define}" for define in device["defines"].split("\n")]
     if device["usermods"]:
@@ -1965,9 +1971,6 @@ class Firmware:
         mac, version = str(info["mac"]).lower(), str(info["ver"])
         dismissed = self.data["dismissed"].get(mac)
         key = self.key(mac)
-        waiting = isinstance(dismissed, (int, float)) and time.time() - dismissed < NOT_NOW
-        if not asked and (dismissed == "never" or waiting):
-            return {}
         if not tag:
             return {"reason": "Better WLED could not get WLED's latest version from GitHub. Check Home Assistant's "
                               "internet connection and try again."} if asked else {}
@@ -1988,6 +1991,8 @@ class Firmware:
             kind = "better"  # WLED itself stays at its version
         else:
             return {"reason": f"{device.name} is up to date: WLED {version} with Better WLED {better}."} if asked else {}
+        if not asked and self.declined(dismissed, kind, [tag, BETTER_VERSION]):
+            return {}
         ssid, wifi_needed = self.data["wifi"]["ssid"], not self.data["wifi"]["ssid"]
         if known := self.data["devices"].get(key):
             wifi_needed = not self.wifi(known)["ssid"]
@@ -2003,6 +2008,15 @@ class Firmware:
             "latest": tag.removeprefix("v"), "ssid": ssid, "wifi_needed": wifi_needed,
             "board": known["board"] if known else self.board_for(str(info.get("release", ""))),
         }
+
+    @staticmethod
+    def declined(dismissed, kind: str, versions: list[str]) -> bool:
+        """Whether someone chose not to see this offer. A newer version is offered again."""
+        if not isinstance(dismissed, dict):  # from before 1.22.0; then "never" also hid all later updates
+            return dismissed == "never" and kind == "install"
+        if kind == "install" and dismissed["never"]:
+            return True
+        return dismissed["versions"] == versions and (dismissed["never"] or time.time() - dismissed["at"] < NOT_NOW)
 
     def board_for(self, release: str) -> str | None:
         boards = self.data["release"].get("boards", [])
@@ -2216,7 +2230,9 @@ async def change(request: web.Request) -> web.Response:
                     raise Invalid("The controller is not responding.")
                 firmware.add_job(device_id, name, "backup")
             else:
-                firmware.data["dismissed"][mac] = "never" if body.get("never") is True else time.time()
+                firmware.data["dismissed"][mac] = {
+                    "at": time.time(), "never": body.get("never") is True,
+                    "versions": [firmware.data["release"].get("tag"), BETTER_VERSION]}
         elif action == "restore" and device_id:
             path = firmware.backup_path(device_id)
             await firmware.unlock_for(path.stem[:12], body.get("pin"))

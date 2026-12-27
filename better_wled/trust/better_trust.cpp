@@ -171,6 +171,7 @@ void betterTrustInit(AsyncWebServer& server) {
     response->addHeader(F("Cache-Control"), F("no-store"));
     request->send(response);
   });
+  server.on("/better/log", HTTP_GET, [](AsyncWebServerRequest* request) { betterLogAnswer(request); });
   server.on("/better/voltage", HTTP_POST, [](AsyncWebServerRequest* request) { request->send(betterVoltageStart() ? 204 : 501); });
   server.on("/better/voltage", HTTP_GET, [](AsyncWebServerRequest* request) {
     String answer = F("{\"below\":");

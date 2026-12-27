@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 import unittest.mock
 import zipfile
@@ -50,8 +51,9 @@ cp -r "{SOURCES}"/* "$to/wled00/"
 """
 # The lines of WLED's source that are changed.
 SOURCES = {
-    "json.cpp": """
+    "json.cpp": """#include "wled.h"
   root["cn"] = WLED_CODENAME;
+    if (errorFlag) {root["error"] = errorFlag; errorFlag = ERR_NONE;}
 """,
     "ota_update.cpp": """#include "wled.h"
   if (context->replySent || (context->errorMessage.length())) return;
@@ -292,7 +294,7 @@ class FirmwareTest(Base):
         self.assertEqual(await self.offer(), {})
         self.assertEqual((await self.offer("?asked"))["kind"], "install")
         dismissed = self.client.app["firmware"].data["dismissed"]
-        dismissed[mac] -= firmware.NOT_NOW  # a day later
+        dismissed[mac]["at"] -= firmware.NOT_NOW  # a day later
         self.assertEqual((await self.offer())["kind"], "install")
         dismissed[mac] = "v16.1.0"  # from before 1.6.1, when it lasted until the next release
         self.assertEqual((await self.offer())["kind"], "install")
@@ -301,6 +303,19 @@ class FirmwareTest(Base):
         await self.post("check")
         self.assertEqual(await self.offer(), {})
         self.assertEqual((await self.offer("?asked"))["kind"], "install")
+
+    async def test_newer_version_is_offered_again(self):
+        self.wled.info.update(ver="16.1.0", repo="better-wled/Better-WLED", better="1.0.0")
+        mac = (await self.offer())["mac"]
+        for body in ({}, {"never": True}):
+            await self.post(f"dismiss/{mac}", body)
+            self.assertEqual(await self.offer(), {})
+            with unittest.mock.patch.object(firmware, "BETTER_VERSION", "99.0.0"):
+                self.assertEqual((await self.offer())["better"], "99.0.0")
+        dismissed = self.client.app["firmware"].data["dismissed"]
+        for old in ("never", time.time()):  # from before 1.22.0
+            dismissed[mac] = old
+            self.assertEqual((await self.offer())["kind"], "better")
 
     async def test_says_why_there_is_no_offer(self):
         app = self.client.app["firmware"]
@@ -367,7 +382,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.21.0", "17521febffe8d212"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.22.0", "0b5e9332190931ce"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -580,7 +595,8 @@ class FirmwareTest(Base):
         self.assertEqual(built(old)[7:12], [b"", b"", b"", b"", 0])
         for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
             self.assertIn(f"#define {macro} -1\n", firmware.my_config())
-        without = "".join(f"  -D WLED_DISABLE_{name}\n" for name in ("MQTT", "ALEXA", "HUESYNC", "ESPNOW"))
+        without = "".join(f"  -D WLED_DISABLE_{name}\n" for name in ("MQTT", "ALEXA", "HUESYNC", "ESPNOW")) + "".join(
+            f"  -Wl,--wrap={name}\n" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char"))
         self.assertEqual(firmware.override_ini(clean), (
             "[env:better_esp32dev]\nextends = env:esp32dev\n"
             f"build_flags = ${{env:esp32dev.build_flags}}\n{without}  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
