@@ -21,19 +21,19 @@ static bool allowed() {
 
 static uint32_t lowVoltage = 0;  // the detector's normal settings
 
-static void ignoreLowVoltage() {
+void betterIgnoreLowVoltage() {
   if (const uint32_t now = READ_PERI_REG(RTC_CNTL_BROWN_OUT_REG)) lowVoltage = now;
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
 }
 
 // Before everything else, because the voltage can already be low now.
 __attribute__((constructor)) static void beforeStart() {
-  if (allowed()) ignoreLowVoltage();
+  if (allowed()) betterIgnoreLowVoltage();
 }
 
 void betterLaptopStart() {
   if (!allowed()) return;
-  ignoreLowVoltage();
+  betterIgnoreLowVoltage();
   // The app's page sends requests of improv-wifi.com/serial, which start with this.
   const char expected[] = "IMPROV";
   size_t matched = 0;
@@ -50,5 +50,7 @@ void betterLaptopStart() {
   WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, lowVoltage);
 }
 #else
-void betterLaptopStart() {}  // the ESP8266 does not check its voltage
+// The ESP8266 does not check its voltage.
+void betterIgnoreLowVoltage() {}
+void betterLaptopStart() {}
 #endif

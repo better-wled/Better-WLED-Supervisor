@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19.0
+
+- A controller that starts without its GPIOs, after three failed starts in a row, now also ignores low voltage. Before,
+  one with a weak power supply went on restarting as soon as it used WiFi
+- This is a new Better WLED version for your controllers
+
 ## 1.18.0
 
 - **Serial console** on the Firmware page shows everything a device on a USB port says, with its restart messages. It

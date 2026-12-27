@@ -55,7 +55,10 @@ int main(int, char** argv) {
   beforeStart();
   const uint32_t early = detector;
   betterLaptopStart();
-  printf("%x %x %d", early, detector, betterLaptop);
+  const uint32_t started = detector;
+  betterIgnoreLowVoltage();  // as a safe start does, in any firmware
+  if (detector) return 1;
+  printf("%x %x %d", early, started, betterLaptop);
 }
 """
 

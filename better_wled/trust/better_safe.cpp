@@ -2,7 +2,8 @@
 //
 // Its configuration comes from Home Assistant, so one that makes it crash would come back at every start.
 // And LEDs that draw too much at once restart it as soon as they turn on. After a few of those starts in a
-// row it starts without using any pin, as in laptop mode, so that the app can say why and it can be fixed.
+// row it starts as in laptop mode: it uses no pin and ignores low voltage, because WiFi alone can already be too
+// much for a weak supply. Then the app can say why, and it can be fixed.
 // The next start is a normal one again.
 
 #include "wled.h"
@@ -80,8 +81,9 @@ void betterSafeStart() {
   if (failures[0] < FAILED_STARTS) return;
   safe = failures[1] == 'v' ? "voltage" : "crash";
   betterLaptop = true;
+  betterIgnoreLowVoltage();
 #ifndef BETTER_TEST
-  Serial.println(F("Safe start: it kept restarting, so all GPIOs are off and only WiFi is used"));
+  Serial.println(F("Safe start: it kept restarting, so all GPIOs are off, low voltage is ignored and only WiFi is used"));
 #endif
 }
 

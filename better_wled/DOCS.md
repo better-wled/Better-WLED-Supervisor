@@ -184,13 +184,13 @@ Tick **Install Mode** before you install it over USB. The board then ignores low
 WiFi while the installer is connected. Once it is on your network, unplug it, plug it into its power supply and choose
 **Plugged In**. The app then installs the full version over WiFi.
 
-If the voltage drops very low, it can still crash; try a shorter cable or a hub with its own power supply. The ESP8266 does
+If the voltage drops very low, the board can still crash; try a shorter cable or a hub with its own power supply. The ESP8266 does
 not check its voltage, so it does not have this.
 
 ### A controller that keeps restarting
 
-If a controller fails to start three times in a row, it starts without its GPIOs: the LEDs stay off, but it is on your
-WiFi. The Firmware page says why:
+If a controller fails to start three times in a row, it starts without its GPIOs and ignores low voltage: the LEDs stay
+off, but it can use your WiFi. The Firmware page says why:
 
 - **Its voltage dropped too low:** check the power supply and wiring, then choose **Restart**.
 - **It crashed with its GPIO settings:** choose **Reset GPIO settings**, then set up the LEDs again under **Config >

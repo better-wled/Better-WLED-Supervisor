@@ -45,6 +45,7 @@ void betterHotspot();
 // uses no pin and saves no settings: there is only WiFi, until it starts without a computer.
 void betterLaptopStart();
 extern bool betterLaptop;
+void betterIgnoreLowVoltage();  // until the next start
 
 // better_safe.cpp: start without pins after a few failed starts in a row, and why it did ("" if not).
 void betterSafeStart();
