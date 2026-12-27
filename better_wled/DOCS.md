@@ -20,11 +20,12 @@ network and at which IP address, from DHCP or fixed. The app then adds it, so th
 dropdown and in Home Assistant's WLED integration. Without a copied configuration, set up its LEDs under
 **Config > LED & Hardware**. Until then, it uses no pins at all.
 
-### QuinLED boards
+### Board templates
 
-Under **Board**, choose your QuinLED board to have its LED, button, relay and IR pins filled in, with the brightness limit
-of QuinLED's own firmware. Then only set the type and number of your LEDs under **Config > LED & Hardware**. For a device
-you already have, choose **Edit**; the app asks before it replaces LED settings.
+A **Board Template** fills in the LED, button, relay and IR pins of a ready-made board, with the brightness limit of its own
+firmware. The QuinLED boards are in the list. Then only set the type and number of your LEDs under **Config > LED &
+Hardware**. Templates are only there when firmware is installed next: for a new device, over USB, or with **Install again**
+on the Firmware page. The app asks before it replaces LED settings.
 
 - Outputs Q1 to Q4 of the V3 boards, Ethernet, the temperature sensor and the microphone are not set up.
 - The Dig-Next-2 is not in the list, because its outputs need a usermod that is not part of WLED.
@@ -43,9 +44,16 @@ firmware with the new options, one controller after another. For another WiFi, b
 all are done. If a controller does not come back, the app leaves the others as they are; correct the WiFi
 and install that one over USB. Controllers that are off can be done later, with the same button.
 
+### Usermods
+
+Usermods are optional parts of WLED, such as support for a sensor or display. Choose them with **Add Usermod**; without any,
+none are installed. **AudioReactive** is ready-made for the boards it fits on. With any other, this Home Assistant builds the
+firmware itself, which can take half an hour. Not every usermod works on every board. After installing, set them up in
+WLED under **Config > Usermods**.
+
 ### Build options
 
-Ready-made firmware fits nearly everyone. Under **Advanced** you can add ESP-NOW, usermods and other build
+Ready-made firmware fits nearly everyone. Under **Advanced** you can add ESP-NOW and other build
 options. The app then builds the firmware on Home Assistant itself. The first time it downloads
 the compilers, which takes about 5 GB and, on a small machine, possibly hours. Home Assistant goes first: a build uses at most half of
 the processor, needs 500 MB of free memory, and is stopped if memory runs low.

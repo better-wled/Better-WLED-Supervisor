@@ -3,7 +3,8 @@
 
 build_firmware.py plan                          print the boards of the latest WLED release as JSON, or [] if
                                                 they are published already (needs gh)
-build_firmware.py build <tag> <board> <folder>  e.g. v16.1.0 esp32dev out; needs git, Node.js and PlatformIO
+build_firmware.py build <tag> <board> <folder>  e.g. v16.1.0 esp32dev out; needs git, Node.js and PlatformIO.
+                                                Without usermods, and with AudioReactive where WLED has it too
 
 The result has no Wi-Fi details, keys or anything else that is private: the app adds those (image.py).
 """
@@ -37,21 +38,29 @@ def plan() -> None:
     print(f"tag={tag}\nname={name}\nboards={json.dumps(boards)}")
 
 
-async def build(tag: str, board: str, folder: pathlib.Path) -> None:
+async def build_all(tag: str, board: str, folder: pathlib.Path) -> None:
     fw = firmware.Firmware({}, None)
-    job, base = firmware.Job(board, board, "build", state="running"), folder.resolve() / f"{board}.base"
-    device = firmware.clean_device({"name": board, "board": board}, {})
+    await build(fw, tag, board, folder, "")
+    boards = firmware.parse_boards((fw.cache / "source/platformio.ini").read_text())
+    if next(b for b in boards if b["id"] == board)["audio"]:
+        await build(fw, tag, board, folder, firmware.usermods.READY)
+
+
+async def build(fw: firmware.Firmware, tag: str, board: str, folder: pathlib.Path, chosen: str) -> None:
+    device = firmware.clean_device({"name": board, "board": board, "usermods": chosen}, {})
+    name = firmware.ready_name(device)
+    job, base = firmware.Job(name, name, "build", state="running"), folder.resolve() / f"{name}.base"
     folder.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     try:
         await fw.build(job, device, tag, base)
     except firmware.Failed as err:
         print("\n".join(job.log))
-        sys.exit(f"{board}: {err}")
-    with zipfile.ZipFile(folder / f"{board}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
-        for name in ("base.json", "firmware.bin", "factory.bin"):
-            archive.write(base / name, name)
-    print(f"{board}: {(base / 'base.json').read_text()}, {job.files} files, {time.monotonic() - started:.0f} s")
+        sys.exit(f"{name}: {err}")
+    with zipfile.ZipFile(folder / f"{name}.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        for part in ("base.json", "firmware.bin", "factory.bin"):
+            archive.write(base / part, part)
+    print(f"{name}: {(base / 'base.json').read_text()}, {job.files} files, {time.monotonic() - started:.0f} s")
 
 
 if __name__ == "__main__":
@@ -63,6 +72,6 @@ if __name__ == "__main__":
             os.cpu_count = lambda count=os.cpu_count(): 2 * (count or 1)
             firmware.FREE_SPACE = 0
             firmware.DATA.mkdir(parents=True, exist_ok=True)
-            asyncio.run(build(tag, board, pathlib.Path(folder)))
+            asyncio.run(build_all(tag, board, pathlib.Path(folder)))
         case _:
             sys.exit(__doc__)

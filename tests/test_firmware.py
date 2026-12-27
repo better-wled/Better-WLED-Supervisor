@@ -36,6 +36,7 @@ INI = r"""
 build_flags = -DWLED_USE_MY_CONFIG
 [env:esp32dev]
 build_flags = ${common.build_flags} -D WLED_RELEASE_NAME=\"ESP32\" #-D OLD
+custom_usermods = audioreactive
 [env:other]
 extends = env:esp32dev
 [env:esp32c3dev]
@@ -382,7 +383,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.22.0", "0b5e9332190931ce"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.23.0", "02951def88d2d606"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -524,9 +525,9 @@ class FirmwareTest(Base):
 
     async def test_boards(self):
         self.assertEqual(firmware.parse_boards(INI), [
-            {"id": "esp32dev", "release": "ESP32", "chip": "ESP32"},
-            {"id": "other", "release": "ESP32", "chip": "ESP32"},
-            {"id": "esp32c3dev", "release": "ESP32-C3", "chip": "ESP32-C3"},
+            {"id": "esp32dev", "release": "ESP32", "chip": "ESP32", "audio": True},
+            {"id": "other", "release": "ESP32", "chip": "ESP32", "audio": True},
+            {"id": "esp32c3dev", "release": "ESP32-C3", "chip": "ESP32-C3", "audio": False},
         ])
 
     async def test_new_device_from_nothing_to_usb_file(self):
@@ -600,7 +601,7 @@ class FirmwareTest(Base):
         self.assertEqual(firmware.override_ini(clean), (
             "[env:better_esp32dev]\nextends = env:esp32dev\n"
             f"build_flags = ${{env:esp32dev.build_flags}}\n{without}  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
-            "custom_usermods = ${env:esp32dev.custom_usermods} Temperature multi_relay\n"
+            "custom_usermods = Temperature multi_relay\n"
         ))
         self.assertNotIn("ESPNOW", firmware.override_ini(firmware.clean_device(device(espnow=True), {})))
         self.assertEqual([firmware.customized(firmware.clean_device(device(**more), {})) for more in (
@@ -635,11 +636,11 @@ class FirmwareTest(Base):
             with self.subTest(len(broken)), self.assertRaises(image.BadImage):
                 image.seal(broken)
 
-    async def publish(self, tag="v16.1.0", **about):
+    async def publish(self, tag="v16.1.0", chosen="", **about):
         """What the workflow on GitHub publishes: built by the same code."""
         app = self.client.app["firmware"]
         base = self.tmp / "published"
-        await app.build(firmware.Job("x", "x", "build"), firmware.clean_device(device(), {}), tag, base)
+        await app.build(firmware.Job("x", "x", "build"), firmware.clean_device(device(usermods=chosen), {}), tag, base)
         about = {**json.loads((base / "base.json").read_text()), **about}
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as file:
@@ -647,7 +648,7 @@ class FirmwareTest(Base):
             for name in ("firmware.bin", "factory.bin"):
                 file.write(base / name, name)
         folder = f"firmware-{tag}-{firmware.BETTER_VERSION}"
-        self.ready.update({f"{folder}/esp32dev.zip": archive.getvalue(), f"{folder}/boards.json": b"[]"})
+        self.ready.update({f"{folder}/{'.'.join(filter(None, ('esp32dev', chosen)))}.zip": archive.getvalue(), f"{folder}/boards.json": b"[]"})
         shutil.rmtree(firmware.DATA / "cache")
 
     COPIED = {
@@ -674,7 +675,7 @@ class FirmwareTest(Base):
         status, taken = await self.take(files=self.over_usb())
         self.assertEqual(status, 200)
         self.assertEqual(taken["fields"], {
-            "ssid": "Attic net", "dns": "9.9.9.9", "power": 60, "name": "Attic", "hostname": "attic",
+            "ssid": "Attic net", "dns": "9.9.9.9", "power": 60, "usermods": "", "name": "Attic", "hostname": "attic",
             "ip": "10.9.8.7", "gateway": "10.9.8.1", "subnet": "255.255.255.0",
         })
         self.assertEqual((taken["outputs"], taken["presets"], taken["password"]), (1, 1, True))
@@ -720,7 +721,7 @@ class FirmwareTest(Base):
         mac = self.wled.info["mac"]
         self.wled.config = self.COPIED["cfg.json"]
         _, taken = await self.take(f"take/{mac}")
-        self.assertEqual(taken["fields"], {"ssid": "Attic net", "dns": "9.9.9.9", "power": 60})
+        self.assertEqual(taken["fields"], {"ssid": "Attic net", "dns": "9.9.9.9", "power": 60, "usermods": ""})
         self.assertFalse(taken["password"])
         _, taken = await self.take(f"take/{mac}", same=True)
         self.assertEqual(taken["fields"]["ip"], "10.9.8.7")
@@ -958,6 +959,46 @@ class FirmwareTest(Base):
             await self.post(f"build/{one}")
             self.assertIn("could not be downloaded", (await self.finished(one))["step"])
         self.assertFalse((firmware.DATA / "cache/source").exists())
+
+    async def test_ready_made_with_and_without_audioreactive(self):
+        await self.publish()
+        await self.publish(chosen="audioreactive")
+        one = await self.add_existing()
+        app = self.client.app["firmware"]
+        for chosen, name in (("", "esp32dev,"), ("audioreactive", "esp32dev.audioreactive,")):
+            app.data["devices"][one]["usermods"] = chosen
+            await self.post(f"build/{one}")
+            self.assertEqual((await self.finished(one))["state"], "done")
+            self.assertIn(f"ready-made firmware for {name}", "\n".join(app.jobs[-1].log))
+        self.assertFalse((firmware.DATA / "cache/source").exists())  # nothing was built here
+        self.assertEqual(firmware.usermods.clean("multi_relay, audioreactive multi_relay"), "audioreactive multi_relay")
+
+    async def test_devices_from_before_keep_audioreactive(self):
+        app = self.client.app["firmware"]
+        self.assertTrue(app.data["usermods_chosen"])
+        app.data.update(usermods_chosen=False, devices={
+            key: firmware.clean_device(device(name=key, board=board, usermods=chosen), {})
+            for key, board, chosen in (("a", "esp32dev", ""), ("b", "esp32c3dev", ""), ("c", "esp32dev", "Temperature"))})
+        for board in app.data["release"]["boards"]:
+            del board["audio"]
+        await self.post("check")
+        self.assertEqual([d["usermods"] for d in app.data["devices"].values()], ["audioreactive", "", "Temperature audioreactive"])
+        app.data["devices"]["a"]["usermods"] = ""
+        await self.post("check")
+        self.assertEqual(app.data["devices"]["a"]["usermods"], "")
+
+    async def test_welcome_only_the_first_time(self):
+        app = self.client.app["firmware"]
+        app.data["welcomed"] = False
+        response = await self.client.get("/", allow_redirects=False, headers={"X-Ingress-Path": "/in"})
+        self.assertEqual((response.status, response.headers["Location"]), (303, "/in/firmware/#welcome"))
+        self.assertTrue((await self.state())["welcome"])
+        await self.post("welcomed")
+        self.assertEqual((await self.client.get("/", allow_redirects=False)).status, 200)
+        old = json.loads(app.file.read_text())
+        del old["welcomed"]
+        app.file.write_text(json.dumps(old))
+        self.assertTrue(firmware.Firmware(self.client.app, None).data["welcomed"])  # installed before there was one
 
     async def test_install_mode_only_changes_what_is_downloaded(self):
         one = await self.add_existing()

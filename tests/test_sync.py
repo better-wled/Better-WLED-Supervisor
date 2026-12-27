@@ -391,6 +391,24 @@ class SyncTest(test_firmware.Base):
         self.assertIn("presets.json", self.sync.store.index("one")["files"])
         await self.post("save", {"name": "Bad", "layout": "nothing"}, 400)
 
+    async def test_template_when_reflashing(self):
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", test_firmware.quick_sleep))
+        self.ours()
+        self.trust_known(self.firmware)
+        self.firmware.data["wifi"] = {"ssid": "Home", "password": "password"}
+        body = device(mac="aabbccddeeff", layout="dig_uno_v3", pins=True, flash=True, name="Renamed")
+        await self.post("save/one", body)
+        def told():
+            return [i for i, (what, _, sent) in enumerate(self.wled.requests) if what.startswith("POST /json/cfg") and b'"led"' in sent]
+        self.assertEqual(told(), [])  # it must not restart before the update
+        await self.post("update/one")
+        job = await self.finished("one")
+        self.assertEqual(job["state"], "done", job["step"])
+        [at] = told()
+        self.assertGreater(at, max(i for i, r in enumerate(self.wled.requests) if r[0].startswith("POST /update")))
+        self.assertIn(b"Renamed", self.wled.requests[at][2])
+        self.assertEqual(self.firmware.data["wanted"], {})
+
     async def test_layout_for_a_controller_that_is_on(self):
         self.put({"cfg.json": sync.shared_settings(LEDS)})
         self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))

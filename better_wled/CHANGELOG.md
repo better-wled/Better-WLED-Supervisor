@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.23.0
+
+- A welcome the first time the app is opened: enter your WiFi, then install Better WLED on the controllers it found or
+  set up a new device
+- **Add Usermod**: a list of WLED's optional usermods, such as AudioReactive. Nothing extra is installed unless you add it.
+  AudioReactive is ready-made; with any other, your Home Assistant builds the firmware itself
+- Devices you already have keep AudioReactive, because their firmware had it. Remove it under **Edit** if you do not use it
+- The hostname is filled in from the device name
+- **Board Template** is now separate from **Board**. It is only there when firmware is installed next: for a new device, over
+  USB and with **Install again**, which now shows the options first
+- **PC Mode** is now called **Advanced Mode**
+
 ## 1.22.0
 
 - New button next to **Info**: a console that shows what a controller says on its serial port, over WiFi

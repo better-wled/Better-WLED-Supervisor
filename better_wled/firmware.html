@@ -125,6 +125,8 @@
 		<label>Device Name: <input type="text" name="name" maxlength="32" required></label><br>
 		<label>Board: <select name="board" required></select></label><br>
 		<i id="board-hint"></i>
+		<div id="template-part"><label>Board Template: <select name="layout"></select></label><br>
+		<i id="template-hint"></i></div>
 		<div id="install-mode"><label>Install Mode: <input type="checkbox" name="install_mode"></label><br>
 		<i>This option prevents the board from boot looping due to inadequate power.</i></div>
 	</div>
@@ -146,6 +148,12 @@
 			DNS server:<br><span class="ip" data-name="dns" data-default="8.8.8.8"></span><br>
 		</div>
 	</div>
+	<div class="sec">
+		<h3>Usermods</h3>
+		<div id="usermods"></div>
+		<label>Add Usermod: <select id="add-usermod"></select></label><br>
+		<i id="usermods-hint"></i>
+	</div>
 	<details class="sec" id="advanced">
 		<summary>Advanced</summary>
 		<label>AP password: <input type="password" name="ap_password" maxlength="63" autocomplete="new-password"></label><br>
@@ -160,8 +168,6 @@
 		<i>Without these, ready-made firmware is installed within minutes. With any of them, this Home Assistant builds the firmware itself, which can take half an hour.</i><br>
 		<label>ESP-NOW Wireless: <input type="checkbox" name="espnow"></label><br>
 		<i>For WiZ remotes and syncing without WiFi. Usually not needed.</i><br>
-		<label>Usermods: <input type="text" name="usermods" placeholder="Temperature multi_relay"></label><br>
-		<i>Names from <a href="https://github.com/wled/WLED/tree/main/usermods" target="_blank" rel="noreferrer">WLED's usermods folder</a>, separated by spaces.</i><br>
 		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_MAX_BUSSES=4"></textarea></label><br>
 		<i>One per line: NAME or NAME=VALUE.</i>
 	</details>
@@ -183,6 +189,22 @@
 		<div class="err" role="alert"></div>
 		<button type="submit" id="key-submit"></button><button type="button" id="key-close">Cancel</button>
 	</form>
+</dialog>
+
+<dialog id="welcome" aria-labelledby="welcome-title">
+	<h2 id="welcome-title">Welcome to Better WLED</h2>
+	<form id="welcome-wifi" autocomplete="off">
+		<p>All your WLED controllers in one place. First, the WiFi they should use. It is saved in this Home Assistant and built into their firmware, so they keep it.</p>
+		<label>SSID: <input type="text" name="ssid" maxlength="32" required></label><br>
+		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
+		<div class="err" role="alert"></div>
+		<button type="submit">Continue</button><button type="button" id="welcome-skip">Skip</button>
+	</form>
+	<div id="welcome-next" hidden>
+		<p id="welcome-text"></p>
+		<div id="welcome-found"></div>
+		<button type="button" id="welcome-new">+ New Device</button><button type="button" id="welcome-close">Not now</button>
+	</div>
 </dialog>
 
 <dialog id="reflash" aria-labelledby="reflash-title">
@@ -304,8 +326,46 @@ async function load() {
     history.replaceState(null, "", location.pathname);
     $("dropdown").scrollIntoView();
   }
+  if (location.hash === "#welcome") {
+    history.replaceState(null, "", location.pathname);
+    if (state.welcome) openWelcome();
+  }
   if (state.jobs.some(busy)) poll();
 }
+
+/* --- The first time the app is opened --- */
+const welcome = $("welcome"), welcomeWifi = $("welcome-wifi");
+function openWelcome() {
+  welcomeWifi.hidden = false;
+  $("welcome-next").hidden = true;
+  welcome.showModal();
+}
+function welcomeNext() {
+  const { controllers } = state;
+  $("welcome-text").textContent = controllers.length
+    ? "These run the regular WLED. Install Better WLED on them over WiFi; their settings and presets stay. Or set up a new device."
+    : "Now set up your first controller.";
+  $("welcome-found").replaceChildren(...controllers.map((controller) => {
+    const install = el("button", { type: "button", textContent: "Install Better WLED" });
+    install.onclick = () => during(install, async () => { welcome.close(); await convert(controller); });
+    return el("p", {}, el("b", { textContent: controller.name }), el("br"), install);
+  }));
+  welcomeWifi.hidden = true;
+  $("welcome-next").hidden = false;
+}
+welcomeWifi.onsubmit = async (event) => {
+  event.preventDefault();
+  const alert = welcomeWifi.querySelector("[role=alert]"), { power, dns } = state.defaults;
+  alert.textContent = "";
+  try { await during(event.submitter, () => send("wifi", null, { ssid: welcomeWifi.ssid.value, password: welcomeWifi.password.value, power, dns })); } catch (error) { alert.textContent = error.message; return; }
+  welcomeWifi.password.value = "";
+  await load();
+  welcomeNext();
+};
+$("welcome-skip").onclick = welcomeNext;
+$("welcome-close").onclick = () => welcome.close();
+$("welcome-new").onclick = () => { welcome.close(); openStart(); };
+welcome.onclose = () => { state.welcome = false; send("welcomed").catch(() => {}); };
 
 const busy = (job) => job.state === "waiting" || job.state === "running";
 
@@ -394,13 +454,13 @@ function consoleOf(id) {
   return consoles.get(id);
 }
 
-/* In the list of boards, one with a known layout has its id after a colon. */
-const layoutOf = (value) => state.layouts.find((layout) => value === `:${layout.id}`);
+/* A board template. */
+const layoutOf = (id) => state.layouts.find((layout) => layout.id === id);
 /* Only the first ESP32, with firmware that can. */
 const measures = (device, { better }) => state.boards.find((b) => b.id === device.board)?.chip === "ESP32" && Boolean(better) && better.localeCompare("1.21.0", "en", { numeric: true }) >= 0;
 function row(device, job) {
   const { id, controller, image } = device;
-  const board = layoutOf(`:${device.layout}`)?.name || state.boards.find((b) => b.id === device.board)?.release || device.board;
+  const board = layoutOf(device.layout)?.name || state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
   const button = (text, action, body) => { const b = el("button", { type: "button", textContent: text }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id, body); return b; };
   const status = controller && !controller.ours
@@ -418,7 +478,7 @@ function row(device, job) {
       if (device.better_update) buttons.push(button(`Update Better WLED to ${state.better}`, "update", { keep: true }));
     }
     else if (controller && !image?.current) buttons.push(button("Update its firmware", "update"));
-    else if (controller) buttons.push(button("Install again", "update"));
+    else if (controller) buttons.push(button("Install again", () => openEdit(device, device, { reflash: true, note: "Installs its firmware again. You can change its options first." })));
     if (!controller?.ours) buttons.push(button("Install over USB", () => openUsb(device)));
     if (controller) { const save = button("Save a copy", () => act(save, "backup", controller.mac)); buttons.push(save); }
     if (controller?.ours && measures(device, controller)) buttons.push(button("Measure voltage", "voltage"));
@@ -498,9 +558,17 @@ function openEdit(device, fields = device || {}, now = {}) {
   $("source").hidden = !now.note;
   const chips = Map.groupBy(state.boards.filter((b) => !now.usb || !b.chip || b.chip === now.usb.chip), (board) => board.chip || "Other");
   const layouts = state.layouts.filter((l) => !now.usb || (l.chip === now.usb.chip && l.flash <= now.usb.flash)).filter((l) => state.boards.some((b) => b.id === l.board));
-  edit.board.replaceChildren(new Option("Choose a board", ""), ...(layouts.length ? [el("optgroup", { label: "QuinLED" }, ...layouts.map((l) => new Option(l.name.replace("QuinLED ", ""), `:${l.id}`)))] : []), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
-  for (const key of ["name", "board", "hostname", "usermods", "defines"]) edit[key].value = fields[key] ?? "";
-  if (fields.layout) edit.board.value = `:${fields.layout}`;
+  edit.layout.replaceChildren(new Option("None", ""), el("optgroup", { label: "QuinLED" }, ...layouts.map((l) => new Option(l.name.replace("QuinLED ", ""), l.id))));
+  // Only when firmware is installed next.
+  $("template-part").hidden = !layouts.length || Boolean(device && !now.usb && !now.reflash);
+  edit.board.replaceChildren(new Option("Choose a board", ""), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
+  for (const key of ["name", "board", "hostname", "defines"]) edit[key].value = fields[key] ?? "";
+  edit.layout.value = fields.layout ?? "";
+  if (edit.layout.selectedIndex < 0) edit.layout.value = "";
+  if (edit.layout.value) edit.board.value = layoutOf(edit.layout.value).board;
+  chosenMods = (fields.usermods || "").split(" ").filter(Boolean);
+  nameBefore = device ? edit.name.value : "";
+  if (!device) edit.name.oninput();
   if (edit.board.selectedIndex < 0) edit.board.value = "";
   flow.hint = now.board ?? "If you are not sure about an ordinary ESP32 board, choose ESP32.";
   edit.board.onchange();
@@ -519,24 +587,61 @@ function openEdit(device, fields = device || {}, now = {}) {
   powers(edit.power, common ? `Global (${common / 4} dBm)` : "WLED's default (19.5 dBm)", fields.power);
   edit.espnow.checked = Boolean(fields.espnow);
   edit.keep_gpio.checked = Boolean(device?.keep_gpio);
-  $("advanced").open = Boolean(device?.keep_gpio || fields.espnow || fields.usermods || fields.defines);
+  $("advanced").open = Boolean(device?.keep_gpio || fields.espnow || fields.defines);
   $("ap-clear").hidden = !device?.has_ap_password;
-  $("pin-part").hidden = !device?.controller?.ours || Boolean(now.usb);
+  $("pin-part").hidden = !device?.controller?.ours || Boolean(now.usb || now.reflash);
   $("pin-clear").hidden = !device?.has_pin;
   secret(edit.new_pin, device?.has_pin);
   $("delete").hidden = !device || Boolean(now.usb);
-  $("edit-note").textContent = device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board, safe mode or a build option also needs an update."
-    : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that, unless you choose a QuinLED board.";
-  $("submit").textContent = $("save").textContent = now.usb || now.convert || !device ? "Install" : "Save";
+  $("edit-note").textContent = now.reflash ? "The firmware is installed over WiFi. Changed settings follow right after it." : device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board, usermods, safe mode or a build option also needs an update."
+    : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that, unless you choose a board template.";
+  $("submit").textContent = $("save").textContent = now.usb || now.convert || now.reflash || !device ? "Install" : "Save";
   show("edit");
   edit.name.focus();
 }
 edit.board.onchange = () => {
-  const layout = layoutOf(edit.board.value), list = (pins) => pins.join(", ");
-  $("install-mode").hidden = !flow.usb || !canInstallMode(layout?.board || edit.board.value);
-  $("keep-gpio").hidden = !canInstallMode(layout?.board || edit.board.value);
-  $("board-hint").textContent = !layout ? flow.hint : `LEDs on GPIO ${list(layout.pins)}. ${layout.buttons.length > 1 ? "Buttons" : "Button"} on GPIO ${list(layout.buttons)}.${layout.relay < 0 ? "" : ` Relay on GPIO ${layout.relay}.`} Choose the type and number of LEDs later, under Config > LED & Hardware.`;
+  if (edit.layout.value && layoutOf(edit.layout.value).board !== edit.board.value) edit.layout.value = "";
+  const layout = layoutOf(edit.layout.value), list = (pins) => pins.join(", ");
+  $("install-mode").hidden = !flow.usb || !canInstallMode(edit.board.value);
+  $("keep-gpio").hidden = !canInstallMode(edit.board.value);
+  $("board-hint").textContent = flow.hint;
+  drawUsermods();
+  $("template-hint").textContent = !layout ? "Fills in the pins of a ready-made board. Without one, you set up the pins in WLED." : `LEDs on GPIO ${list(layout.pins)}. ${layout.buttons.length > 1 ? "Buttons" : "Button"} on GPIO ${list(layout.buttons)}.${layout.relay < 0 ? "" : ` Relay on GPIO ${layout.relay}.`} Choose the type and number of LEDs later, under Config > LED & Hardware.`;
 };
+edit.layout.onchange = () => {
+  if (edit.layout.value) edit.board.value = layoutOf(edit.layout.value).board;
+  edit.board.onchange();
+};
+
+/* The hostname follows the name, until someone types another one. */
+let nameBefore = "";
+const asHostname = (name) => name.normalize("NFKD").replace(/[\u0300-\u036f'’]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 32).replace(/^-+|-+$/g, "");
+edit.name.oninput = () => {
+  if (!edit.hostname.value || edit.hostname.value === asHostname(nameBefore)) edit.hostname.value = asHostname(edit.name.value);
+  nameBefore = edit.name.value;
+};
+
+/* --- Usermods --- */
+let chosenMods = [];
+const READY_MOD = "audioreactive";
+const hasAudio = () => state.boards.find((b) => b.id === edit.board.value)?.audio;
+const usermods = () => chosenMods.filter((id) => id !== READY_MOD || hasAudio());
+function drawUsermods() {
+  const chosen = usermods(), about = (id) => state.usermods.find((mod) => mod.id === id) || { name: id, about: "" };
+  $("usermods").replaceChildren(...chosen.map((id) => {
+    const { name, about: text } = about(id);
+    const remove = el("button", { type: "button", textContent: "Remove", ariaLabel: `Remove ${name}`, onclick: () => { chosenMods = chosenMods.filter((other) => other !== id); drawUsermods(); $("add-usermod").focus(); } });
+    return el("p", {}, el("b", { textContent: name }), ...(text ? [el("br"), text] : []), el("br"), remove);
+  }));
+  const left = state.usermods.filter((mod) => !chosen.includes(mod.id)), option = (mod) => new Option(mod.name, mod.id);
+  const ready = left.filter((mod) => mod.id === READY_MOD && hasAudio()), others = left.filter((mod) => mod.id !== READY_MOD);
+  $("add-usermod").replaceChildren(new Option("Choose…", ""), ...(ready.length ? [el("optgroup", { label: "Ready-made" }, ...ready.map(option))] : []), el("optgroup", { label: "Built on this Home Assistant" }, ...others.map(option)));
+  $("usermods-hint").textContent = chosen.some((id) => id !== READY_MOD)
+    ? "This Home Assistant builds this firmware itself, which can take half an hour. Not every usermod works on every board."
+    : chosen.length ? "Set it up in WLED, under Config > Usermods." : "Optional. Nothing extra is installed unless you add it here.";
+}
+$("add-usermod").onchange = () => { if ($("add-usermod").value) chosenMods.push($("add-usermod").value); drawUsermods(); };
+
 const canInstallMode = (board) => state.boards.find((b) => b.id === board)?.chip !== "ESP8266"; // it does not check its voltage
 edit.fixed.onchange = () => {
   $("addresses").hidden = !edit.fixed.value;
@@ -552,8 +657,9 @@ async function convert(controller, pin) {
     if (error.pin) return askPin(error.message, (entered) => convert(controller, entered));
     return showToast(error.message, true);
   }
+  const was = { name: fields.name || controller.name, hostname: fields.hostname || "" };
   openEdit(undefined, { ...fields, name: fields.name || controller.name, board: board?.id, layout: layout?.id }, {
-    convert: controller,
+    convert: controller, was, detected: layout?.id,
     note: "Filled in from the controller. Its LEDs, presets and other settings are copied to Home Assistant when you install."
       + (fields.ssid && fields.ssid !== state.wifi.ssid ? " Enter the WiFi password: a controller does not give it out." : ""),
     board: board || layout ? `This controller reports ${controller.release}.` : `This controller reports “${controller.release || "nothing"}”, which is not an official board. Choose the closest match.`,
@@ -622,13 +728,13 @@ function base64(bytes) {
 edit.onsubmit = (event) => { event.preventDefault(); submit(); };
 async function submit(pin, pins) {
   const alert = edit.querySelector("[role=alert]"), now = flow, buttons = [$("submit"), $("save")];
-  const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "ap_password", "power"].map((key) => [key, edit[key].value]));
-  const layout = layoutOf(body.board);
+  const body = Object.fromEntries(["name", "board", "layout", "hostname", "defines", "ap_password", "power"].map((key) => [key, edit[key].value]));
+  const layout = layoutOf(body.layout);
+  body.usermods = usermods().join(" ");
+  if (now.convert || now.reflash) Object.assign(body, { flash: true, was: now.was });
   if (layout) {
-    Object.assign(body, { board: layout.board, layout: layout.id });
-    const has = now.outputs || editing?.configuration.outputs;
-    // A regular WLED keeps the pins it has.
-    body.pins = !now.convert && layout.id !== editing?.layout && (!has || (pins ??= confirm(`Replace its LED, button and relay settings with those of the ${layout.name}? Cancel keeps the ones it has.`)));
+    const has = now.convert || now.outputs || editing?.configuration.outputs;
+    body.pins = !$("template-part").hidden && layout.id !== (now.convert ? now.detected : editing?.layout) && (!has || (pins ??= confirm(`Replace its LED, button and relay settings with those of the ${layout.name}? Cancel keeps the ones it has.`)));
   }
   body.espnow = edit.espnow.checked;
   body.keep_gpio = edit.keep_gpio.checked && !$("keep-gpio").hidden;
@@ -643,7 +749,7 @@ async function submit(pin, pins) {
   for (const button of buttons) turning(button, true);
   try {
     const { id } = await send("save", editing?.id, body);
-    if (now.convert) await send("update", id).catch((error) => showToast(error.message, true));
+    if (now.convert || now.reflash) await send("update", id).catch((error) => error.pin ? askPin(error.message, async (entered) => { await send("update", id, { pin: entered }).catch((again) => showToast(again.message, true)); load(); }) : showToast(error.message, true));
     const install = now.usb || !now.convert && !editing;
     flow = {};
     $("title").textContent = "Firmware";

@@ -76,11 +76,13 @@
     location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
   };
 
-  /* Power, Peek, Timer, Sync, PC Mode, Info, the console, Config, and the controllers. */
+  /* Power, Peek, Timer, Sync, Advanced Mode, Info, the console, Config, and the controllers. */
   function arrange(toolbar) {
     const config = [...toolbar.children].find((button) => /settings/.test(button.getAttribute("onclick")));
     const order = ["buttonPower", "buttonSr", "buttonNl", "buttonSync", "buttonPcm", "buttonI"].map((name) => document.getElementById(name));
     order.push(statusButton);
+    const advanced = document.querySelector("#buttonPcm .tab-label");
+    if (advanced) advanced.textContent = "Advanced Mode";
     toolbar.prepend(...[...order, config].filter(Boolean));
     toolbar.append(picker);
   }

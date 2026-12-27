@@ -6,7 +6,7 @@ name: Build ready-made firmware
 on:
   push:
     branches: [main]
-    paths: [better_wled/firmware.py, better_wled/trust/**, better_wled/pages.py, better_wled/rescue.htm, scripts/build_firmware.py, .github/workflows/firmware.yml]
+    paths: [better_wled/firmware.py, better_wled/usermods.py, better_wled/trust/**, better_wled/pages.py, better_wled/rescue.htm, scripts/build_firmware.py, .github/workflows/firmware.yml]
   schedule:
     - cron: '23 * * * *' # hourly, for new WLED releases
   workflow_dispatch:

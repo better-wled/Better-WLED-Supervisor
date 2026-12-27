@@ -257,6 +257,8 @@ def problem(request: web.Request, status: int, title: str, detail: str) -> web.R
 
 
 async def show_index(request: web.Request) -> web.Response:
+    if not request.app["firmware"].data["welcomed"]:
+        raise web.HTTPSeeOther(f"{base_path(request)}/firmware/#welcome")
     return web.Response(
         text=(HERE / "index.html").read_text(),
         content_type="text/html",

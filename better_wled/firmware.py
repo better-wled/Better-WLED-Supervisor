@@ -44,6 +44,7 @@ import layouts
 import pages
 import sync
 import trust
+import usermods
 
 log = logging.getLogger("better_wled.firmware")
 
@@ -62,7 +63,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.22.0"
+BETTER_VERSION = "1.23.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -209,8 +210,8 @@ def clean_device(data: dict, old: dict) -> dict:
     if hostname and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?", hostname):
         raise Invalid("Network address can only have letters, digits and hyphens.")
 
-    usermods = data.get("usermods") or ""
-    if not isinstance(usermods, str) or not re.fullmatch(r"[\w\s,+-]*", usermods):
+    chosen = data.get("usermods") or ""
+    if not isinstance(chosen, str) or not re.fullmatch(r"[\w\s,+-]*", chosen):
         raise Invalid("Usermods must be names from WLED's usermods folder.")
     defines = []
     for line in str(data.get("defines") or "").splitlines():
@@ -234,7 +235,7 @@ def clean_device(data: dict, old: dict) -> dict:
         "hostname": hostname,
         **clean_network(data),
         "ap_password": ap_password,
-        "usermods": " ".join(re.split(r"[\s,]+", usermods)).strip(),
+        "usermods": usermods.clean(chosen),
         "defines": "\n".join(defines),
         "power": clean_power(data.get("power")),
         "espnow": data.get("espnow") is True,
@@ -356,7 +357,12 @@ def my_config() -> str:
 
 def customized(device: dict) -> bool:
     """Whether a device needs firmware of its own, which has to be built here."""
-    return bool(device["defines"] or device["usermods"] or device.get("espnow"))
+    return bool(device["defines"] or device["usermods"] not in ("", usermods.READY) or device.get("espnow"))
+
+
+def ready_name(device: dict) -> str:
+    """The ready-made firmware for a device that is not customized."""
+    return ".".join(filter(None, (device["board"], device["usermods"])))
 
 
 def override_ini(device: dict) -> str:
@@ -369,8 +375,7 @@ def override_ini(device: dict) -> str:
              *(f"  -Wl,--wrap={name}" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char"))]
     if device["defines"]:
         lines += [f"  -D {define}" for define in device["defines"].split("\n")]
-    if device["usermods"]:
-        lines.append(f"custom_usermods = ${{env:{board}.custom_usermods}} {device['usermods']}")
+    lines.append(f"custom_usermods = {device['usermods']}".rstrip())  # only those that were chosen, not the board's own
     return "\n".join(lines) + "\n"
 
 
@@ -395,7 +400,8 @@ def parse_boards(ini: str) -> list[dict]:
         if names and board != "usermods" and "debug" not in board:
             chip = re.match(r"ESP32-[SC]\d|ESP32|ESP", names[-1])[0] if names[-1].startswith("ESP") else ""
             boards.append(
-                {"id": board, "release": names[-1], "chip": "ESP8266" if chip == "ESP" else chip}
+                {"id": board, "release": names[-1], "chip": "ESP8266" if chip == "ESP" else chip,
+                 "audio": usermods.READY in option(section, "custom_usermods").split()}  # it fits
             )
     return boards
 
@@ -473,8 +479,10 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
+                     "welcomed": False, "usermods_chosen": False, "wanted": {},
                      "added": [], "hidden": [], "cleared": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
+            self.data["welcomed"] = True  # from before there was a welcome
             self.data.update(json.loads(self.file.read_text()))
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
         if not self.data["keys"]:
@@ -518,7 +526,8 @@ class Firmware:
                     raise ValueError(f"unexpected version {tag!r}")
                 known = self.data["release"].get("tag")
                 self.preparing = tag if known and tag != known and not await self.is_ready(tag) else ""
-                if tag != known and not self.preparing:
+                outdated = any("audio" not in board for board in self.data["release"].get("boards", []))
+                if (tag != known or outdated) and not self.preparing:
                     async with self.app["ws"].get(
                         f"{RAW}/{WLED_REPO}/{tag}/platformio.ini",
                         timeout=timeout,
@@ -530,6 +539,7 @@ class Firmware:
                     self.data["release"] = {"tag": tag, "boards": boards}
                     self.save()
                     log.info("Latest WLED release: %s", tag)
+                self.keep_audio()
                 self.check_error = ""
                 if self.preparing:
                     self.checked += 600 - CHECK_EVERY
@@ -537,6 +547,17 @@ class Firmware:
                 log.warning("Could not check for WLED releases: %r", err)
                 self.check_error = "Could not check GitHub for new WLED versions."
                 self.checked += 300 - CHECK_EVERY  # try again in five minutes
+
+    def keep_audio(self) -> None:
+        """Until 1.23.0, all firmware had the board's own usermods. Devices from then keep AudioReactive."""
+        if self.data["usermods_chosen"]:
+            return
+        with_audio = {board["id"] for board in self.data["release"].get("boards", []) if board.get("audio")}
+        for device in self.data["devices"].values():
+            if device["board"] in with_audio:
+                device["usermods"] = usermods.clean(f"{device['usermods']} {usermods.READY}")
+        self.data["usermods_chosen"] = True
+        self.save()
 
     async def check_regularly(self) -> None:
         while True:
@@ -933,6 +954,7 @@ class Firmware:
         fields = {
             "ssid": words(net.get("ssid")), "dns": address(get(plain_settings, "nw", "dns")),
             "power": power if power in POWERS and power != POWERS[0] else 0,
+            "usermods": uses_audio(plain_settings),
         }
         wifi = {"ssid": fields["ssid"], "password": words(get(secrets_, "nw", "ins", 0, "psk"))}
         hotspot = ""
@@ -1247,6 +1269,8 @@ class Firmware:
             "better": BETTER_VERSION,
             "boards": release.get("boards", []),
             "layouts": layouts.public(),
+            "usermods": usermods.public(),
+            "welcome": not self.data["welcomed"],
             "check_error": self.check_error,
             "preparing": self.preparing.removeprefix("v"),
             "defaults": self.data["defaults"],
@@ -1401,6 +1425,7 @@ class Firmware:
             await self.prepare(job, device, tag)
         if job.action in ("update", "finish"):
             await self.install(job, device)
+            await self.finish_reflash(job)
             if unsent:
                 done = job.step
                 await self.send_options(job, (await self.find(job, device["mac"]))["host"], unsent["kinds"])
@@ -1410,6 +1435,22 @@ class Firmware:
                 job.step = done
         else:
             job.step = "Firmware is ready"
+
+    async def finish_reflash(self, job: Job) -> None:
+        """What was changed when reflashing, such as the pins of a board template. Before, it would have restarted halfway."""
+        if not (wanted := self.data["wanted"].pop(job.device, None)):
+            return
+        self.save()
+        device, done = self.data["devices"][job.device], job.step
+        job.step = "Applying the changed settings"
+        pins = layouts.settings(device["layout"]) if device["layout"] and wanted["pins"] else None
+        try:
+            if not await self.apply({**device, **wanted["old"]}, device, "", pins) and pins:
+                self.sync.with_pins(job.device, device, pins)
+                await self.recover(job.device, False)
+            job.step = done
+        except (Invalid, PinNeeded, *NETWORK_ERRORS) as err:
+            job.step = f"{done}. The changed settings could not be applied ({sync.brief(err)}). Choose Install again."
 
     async def command(self, job: Job, *args: str, cwd: pathlib.Path, board: str = "", compilers: int = 1) -> None:
         environment = {
@@ -1516,18 +1557,19 @@ class Firmware:
             if customized(device):
                 job.say("This device has its own build options, so its firmware is built here.")
                 await self.build(job, device, tag, base)
-            elif not await self.download(job, device["board"], tag, base):
+            elif not await self.download(job, device, tag, base):
                 job.say(f"There is no ready-made firmware for WLED {tag} on this board, so it is built here.")
                 await self.build(job, device, tag, base)
         job.step = "Adding the device's settings"
         os.utime(base)
         await asyncio.to_thread(self.compose, job.device, device, tag, base)
 
-    async def download(self, job: Job, board: str, tag: str, base: pathlib.Path) -> bool:
+    async def download(self, job: Job, device: dict, tag: str, base: pathlib.Path) -> bool:
+        board, name = device["board"], ready_name(device)
         job.step = "Downloading the firmware"
         try:
             async with self.app["ws"].get(
-                self.ready_url(tag, f"{board}.zip"), timeout=aiohttp.ClientTimeout(total=300, sock_read=30)
+                self.ready_url(tag, f"{name}.zip"), timeout=aiohttp.ClientTimeout(total=300, sock_read=30)
             ) as response:
                 if response.status == 404:
                     return False
@@ -1544,6 +1586,8 @@ class Firmware:
                     about = json.loads(archive.read("base.json"))
                 if (about["board"], about["version"], about["better"]) != (board, tag.removeprefix("v"), BETTER_VERSION):
                     raise ValueError("it is for something else")
+                if about.get("usermods") != device["usermods"]:
+                    raise ValueError("it has other usermods")
                 if files["factory.bin"][about["offset"]:] != files["firmware.bin"]:
                     raise ValueError("it is incomplete")
             except (zipfile.BadZipFile, KeyError, TypeError, ValueError) as err:
@@ -1551,7 +1595,7 @@ class Firmware:
             self.keep_base(base, files["firmware.bin"], files["factory.bin"], about)
 
         await asyncio.to_thread(unpack)
-        job.say(f"Downloaded ready-made firmware for {board}, {len(content) // 1024} KB")
+        job.say(f"Downloaded ready-made firmware for {name}, {len(content) // 1024} KB")
         return True
 
     def keep_base(self, base: pathlib.Path, firmware: bytes, factory: bytes, about: dict) -> None:
@@ -1625,7 +1669,7 @@ class Firmware:
         await self.compile(job, environment, source, device["board"])
         job.step = "Preparing the files"
         await asyncio.to_thread(
-            self.collect, source / ".pio/build" / device["board"] / environment, device["board"], tag, base
+            self.collect, source / ".pio/build" / device["board"] / environment, device["board"], tag, base, device["usermods"]
         )
 
     async def prepare_pages(self, job: Job, source: pathlib.Path, tag: str) -> None:
@@ -1650,7 +1694,7 @@ class Firmware:
         await self.command(job, "npm", "run", "build", "--", "--force", cwd=source)
         done.write_text(PAGES_VERSION)
 
-    def collect(self, built: pathlib.Path, board: str, tag: str, base: pathlib.Path) -> None:
+    def collect(self, built: pathlib.Path, board: str, tag: str, base: pathlib.Path, chosen: str = "") -> None:
         """Keep the parts of a finished build, once they are known to be right."""
         firmware = (built / "firmware.bin").read_bytes()
         try:
@@ -1676,6 +1720,7 @@ class Firmware:
 
         self.keep_base(base, firmware, bytes(factory), {
             "board": board, "version": tag.removeprefix("v"), "better": BETTER_VERSION, "chip": chip,
+            "usermods": chosen,
             "offset": len(factory) - len(firmware),
         })
 
@@ -2066,13 +2111,25 @@ class Firmware:
             name = controller["name"].encode()[:26].decode(errors="ignore").strip() or "WLED"
             if name in names:
                 name = f"{name} {mac[-4:]}"
-            device = clean_device({"name": name, "board": board, "mac": mac}, {})
+            try:
+                async with self.app["http"].get(f"http://{controller['host']}/json/cfg") as response:
+                    chosen = uses_audio(sync.loads(await response.read()))
+            except (*NETWORK_ERRORS, TypeError):
+                chosen = ""
+            fits = next(b for b in self.data["release"]["boards"] if b["id"] == board).get("audio")
+            device = clean_device({"name": name, "board": board, "mac": mac, "usermods": chosen if fits else ""}, {})
             if not self.wifi(device)["ssid"]:
                 raise Invalid("Enter your Wi-Fi details.")
             key = secrets.token_hex(4)
             self.data["devices"][key] = device
         self.queue(key, "update", keep, batch)
         return key
+
+
+def uses_audio(settings: dict) -> str:
+    """AudioReactive, if a controller with these settings uses it."""
+    about = (settings.get("um") or {}).get("AudioReactive") if isinstance(settings.get("um") or {}, dict) else None
+    return usermods.READY if isinstance(about, dict) and about.get("enabled") is True else ""
 
 
 def prune_backups() -> None:
@@ -2284,6 +2341,8 @@ async def change(request: web.Request) -> web.Response:
             await firmware.restart(controller["host"])
         elif device_id is not None and device_id not in devices:
             raise Invalid("This device no longer exists.")
+        elif action == "welcomed" and device_id is None:
+            firmware.data["welcomed"] = True
         elif action == "wifi" and device_id is None:
             firmware.set_global(body)
         elif action == "time" and device_id is None:
@@ -2322,7 +2381,13 @@ async def change(request: web.Request) -> web.Response:
             if device["ip"] and any(d.get("ip") == device["ip"] for i, d in devices.items() if i != device_id):
                 raise Invalid("Another device already has this static IP.")
             pins = layouts.settings(device["layout"]) if device["layout"] and body.get("pins") is True else None
-            if device_id and body.get("usb") is not True:
+            wanted = None
+            if body.get("flash") is True:  # it is updated next, over the network
+                before, was = devices.get(device_id, {}), body.get("was") or {}
+                wanted = {"pins": bool(pins), "old": {key: value for key, value in before.items() if key not in ("layout", "board")} or {
+                    key: str(was[key]) for key in ("name", "hostname") if key in was}}
+                pins = None
+            if device_id and not wanted and body.get("usb") is not True:
                 try:
                     if (pin := body.get("new_pin")) is not None:
                         controller = next((c for c in await firmware.controllers() if c["mac"] == device["mac"] and c["ours"]), None)
@@ -2343,6 +2408,10 @@ async def change(request: web.Request) -> web.Response:
             if taken:
                 await asyncio.to_thread(firmware.give, taken, device_id, device)
             devices[device_id] = device
+            if wanted:
+                if earlier := firmware.data["wanted"].get(device_id):  # the last try failed
+                    wanted = {"pins": wanted["pins"] or earlier["pins"], "old": earlier["old"]}
+                firmware.data["wanted"][device_id] = wanted
             if pins:
                 firmware.sync.with_pins(device_id, device, pins)
                 if firmware.sync.status.get(device["mac"], {}).get("config") in sync.WITHOUT_PINS and body.get("usb") is not True:
@@ -2353,6 +2422,7 @@ async def change(request: web.Request) -> web.Response:
                 j for j in firmware.jobs if j.device != device_id or j is firmware_running(firmware)
             ]
             del devices[device_id]
+            firmware.data["wanted"].pop(device_id, None)
             firmware.data["unsent"].pop(device_id, None)
             firmware.sync.store.delete(device_id)
             shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
