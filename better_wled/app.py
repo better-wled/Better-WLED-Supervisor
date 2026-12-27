@@ -219,7 +219,7 @@ async def refresh_devices(app: web.Application) -> None:
         device.mac = mac or device.mac
         macs.add(device.mac)
     for device in devices.values():
-        device.home = any(device.host == e["host"] or device.mac and device.mac == e["mac"] for e in app["discovered"])
+        device.home = any(device.host == e["host"] or device.mac and device.mac == e["mac"] and not e.get("shared") for e in app["discovered"])
         device.hidden = device.host in data["hidden"] or device.mac in data["hidden"]
     app["devices"].clear()
     app["devices"].update(devices)

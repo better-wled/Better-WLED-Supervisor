@@ -87,6 +87,7 @@ TAG = re.compile(r"v\d+\.\d+\.\d+(-[A-Za-z0-9.]+)?")
 NOT_NOW = 24 * 3600  # how long "Not now" lasts
 HOST = re.compile(r"[\w.-]+(:\d+)?")
 REACH_WAITS = (0, 2, 3, 5, 5)  # seconds; it just connected, and gets its configuration first
+ADD_WAITS = (0, 5, 10)  # seconds; Home Assistant asks more of it than this app does
 LOCATE_WAITS = (4, 6, 10, 20, 40, 60)  # seconds; a controller asks for its configuration before it can answer itself
 CONNECT_WITHIN = 150  # seconds, after a change of the WiFi
 NETWORK_ERRORS = (aiohttp.ClientError, TimeoutError, ValueError, KeyError)
@@ -723,15 +724,16 @@ class Firmware:
                 log.warning("Could not add %s to Home Assistant: %s", entry["name"], sync.brief(err))
                 problem = "Home Assistant did not answer. Better WLED tries again within 15 minutes."
                 continue
-            entry["pending"] = reason == home.REASONS["cannot_connect"]  # it may be busy; otherwise only once
+            entry["pending"] = bool(reason)  # it may be busy, so the regular check tries again
             self.save()
             log.info("%s: %s", entry["name"], reason or "is in Home Assistant's WLED integration")
             problem = reason or problem
         return problem
 
     async def found(self, device_id: str, mac: str, address: str) -> str:
-        """A device said over USB where it is on the network. Returns what to say about it."""
-        host, mac = str(ipaddress.IPv4Address(address)), home.clean_mac(mac)
+        """A new device is on the network: it said so over USB, or it is in the list. Returns what to say about it."""
+        listed = any(d.host == address for d in self.app["devices"].values())
+        host, mac = address if listed else str(ipaddress.IPv4Address(address)), home.clean_mac(mac)
         device = self.data["devices"][device_id]
         if not mac or self.key(mac) not in (mac, device_id):
             raise Invalid("Unexpected request.")
@@ -746,8 +748,27 @@ class Firmware:
         if not reached:
             return (f"{device['name']} is online at {host} and in the dropdown, but Home Assistant cannot reach it there. "
                     "Check that your router or firewall lets Home Assistant connect to it. Better WLED keeps trying.")
-        problem = await self.integrate()
+        for wait in ADD_WAITS:
+            await asyncio.sleep(wait)
+            if not (problem := await self.integrate()):
+                break
         return f"Done. {device['name']} is online at {host} and in the dropdown" + (f". {problem}" if problem else " and Home Assistant.")
+
+    async def powered(self, device_id: str) -> str:
+        """After its first start on a computer: install the normal firmware over WiFi, on its own power supply.
+
+        Returns what it still waits for.
+        """
+        mac = self.data["devices"][device_id]["mac"]
+        controller = next((c for c in await self.controllers() if mac and c["mac"] == mac), None)
+        if not controller:
+            return "Waiting for it to connect to your WiFi…"
+        async with self.sync.lock:
+            answer = await self.ask_trust(controller["host"])
+        if (answer or {}).get("config") == "laptop":
+            return "It is still in Install Mode. Unplug it from the computer and plug it into its power supply."
+        self.queue(device_id, "finish")
+        return ""
 
     def unhide(self, *keys: str) -> None:
         for name in ("hidden", "cleared"):
@@ -1288,7 +1309,7 @@ class Firmware:
         if job.action == "restore":
             await self.restore(job)
             return
-        if job.action == "update":
+        if job.action in ("update", "finish"):
             controller = await self.find(job, self.mac(job.device))
             if job.keep and controller["ours"]:
                 tag = f"v{controller['version']}"
@@ -1298,6 +1319,7 @@ class Firmware:
             boards = self.data["release"].get("boards", [])
             chip = next((b["chip"] for b in boards if b["id"] == board), None)
             await self.check_accepts(controller["host"], chip)  # before the long build
+        if job.action == "update":  # one that was just installed has nothing to keep
             await self.backup(job, controller)
             job.step = "Saving the configuration in Home Assistant"
             try:
@@ -1310,7 +1332,7 @@ class Firmware:
         image = self.image(job.device)
         if not image or image["fingerprint"] != self.fingerprint(job.device, device, tag):
             await self.prepare(job, device, tag)
-        if job.action == "update":
+        if job.action in ("update", "finish"):
             await self.install(job, device)
             if unsent:
                 done = job.step
@@ -2150,6 +2172,12 @@ async def change(request: web.Request) -> web.Response:
         elif action == "found" and device_id in devices:
             message = await firmware.found(device_id, body.get("mac"), str(body.get("host")))
             return web.json_response({"message": message})
+        elif action == "powered" and device_id in devices:
+            try:
+                waiting = await firmware.powered(device_id)
+            except NETWORK_ERRORS:
+                waiting = "Waiting for it to connect to your WiFi…"
+            return web.json_response({"message": waiting})
         elif action == "add" and device_id is None:
             message = await firmware.add_controller(body.get("host"))
             await firmware.refresh_devices(firmware.app)
@@ -2249,6 +2277,8 @@ async def change(request: web.Request) -> web.Response:
                     raise Invalid(f"The device you connected is {other['name']}.")
                 devices[device_id]["mac"] = mac
                 firmware.unhide(mac)
+                # Someone who installs it again wants it in Home Assistant, also if it was once removed there.
+                firmware.data["added"] = [e for e in firmware.data["added"] if e["mac"] != mac or e["pending"]]
             firmware.queue(device_id, action, body.get("keep") is True)
         elif action == "check" and device_id is None:
             await firmware.check_release(force=True)

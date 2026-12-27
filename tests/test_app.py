@@ -180,7 +180,11 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             await socket.send_json({"type": "auth_ok" if ok else "auth_invalid"})
             if ok and (await socket.receive_json())["type"] == "config/device_registry/list":
                 await socket.send_json({"id": 1, "success": True, "result": [
-                    {"identifiers": [["wled", "aa"]], "configuration_url": "http://10.0.0.9", "name": "x", "name_by_user": "Porch"},
+                    {"identifiers": [["wled", "aa"]], "configuration_url": "http://10.0.0.9", "name": "x", "name_by_user": "Porch",
+                     "config_entries": ["one"]},
+                    # Two in one entry: only one of them is really there. This one also has its own.
+                    {"identifiers": [["wled", "001122334401"]], "configuration_url": "http://10.0.0.9", "name": "Below", "config_entries": ["one"]},
+                    {"identifiers": [["wled", "001122334402"]], "configuration_url": "http://10.0.0.5", "name": "Own", "config_entries": ["one", "two"]},
                     {"identifiers": [["hue", "bb"]], "configuration_url": "http://10.0.0.8", "name": "Hue"},
                     {"identifiers": [], "configuration_url": None, "name": "None"},
                 ]})
@@ -199,7 +203,9 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
             home.SUPERVISOR_TOKEN, home.HA_WEBSOCKET = "token", str(server.make_url("/"))
             names = [device["name"] for device in json.loads(await self.text("/devices"))]
             self.assertEqual(self.client.app["nearby"], [{"name": "Shed", "host": "10.0.0.7", "mac": "001122334455"}])
-        self.assertEqual(names, ["Desk", "Off", "Old", "Porch"])
+            shared = {entry["name"]: entry["shared"] for entry in self.client.app["discovered"]}
+        self.assertEqual(shared, {"Porch": True, "Below": True, "Own": False})
+        self.assertEqual(names, ["Desk", "Off", "Old", "Own", "Porch"])
         # Home Assistant restarting must not empty the list.
         names = [device["name"] for device in json.loads(await self.text("/devices"))]
         self.assertIn("Porch", names)

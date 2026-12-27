@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.16.1
+
+- Installed devices are now always added to Home Assistant's WLED integration, also if they were in the dropdown or in
+  Home Assistant before. If that does not work right away, the app keeps trying
+- A controller that Home Assistant only lists below another one can now be added with **Add to Home Assistant**
+- After Install Mode, plug the device into its power supply and choose **Plugged In**: the full version is then
+  installed over WiFi
+
 ## 1.16.0
 
 - Newly installed devices that did not appear in the dropdown now do. It went wrong when Home Assistant still knew

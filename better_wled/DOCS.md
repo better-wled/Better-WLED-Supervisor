@@ -177,8 +177,8 @@ To see what a device says later, choose **Install over USB** and then **Only ope
 
 If the console keeps repeating **Brownout detector was triggered**, the board gets too little power from the computer.
 Tick **Install Mode** before you install it over USB. The board then ignores low voltage, keeps all GPIOs off and only uses
-WiFi while the installer is connected. Once it is on your network, the app installs it again without Install Mode.
-Then connect it to its own power supply.
+WiFi while the installer is connected. Once it is on your network, unplug it, plug it into its power supply and choose
+**Plugged In**. The app then installs the full version over WiFi.
 
 If the voltage drops very low, it can still crash; try a shorter cable or a hub with its own power supply. The ESP8266 does
 not check its voltage, so it does not have this.

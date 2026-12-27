@@ -90,11 +90,10 @@ export class Device {
     return null;
   }
 
-  /* erase: also what is not in the file, such as WLED's settings. */
-  async install(firmware, progress, erase = true) {
+  async install(firmware, progress) {
     await this.loader.writeFlash({
       fileArray: [{ data: firmware, address: 0 }], flashMode: "keep", flashFreq: "keep", flashSize: "keep",
-      eraseAll: erase, compress: true, reportProgress: (_, written, total) => progress(written / total),
+      eraseAll: true, compress: true, reportProgress: (_, written, total) => progress(written / total),
     });
     await this.loader.after("hard_reset");
   }

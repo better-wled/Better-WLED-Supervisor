@@ -208,8 +208,9 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
     async def install_and_find(self):
         """What the installer does once the device says its address over the cable."""
         self.installed()
-        with unittest.mock.patch.object(firmware.ipaddress, "IPv4Address", str):  # the fake has a port
-            await self.post("found/one", {"mac": MAC, "host": self.host})
+        with (unittest.mock.patch.object(firmware, "ADD_WAITS", (0, 0)),
+              unittest.mock.patch.object(firmware.ipaddress, "IPv4Address", str)):  # the fake has a port
+            return await self.post("found/one", {"mac": MAC, "host": self.host})
 
     async def test_new_device_at_the_address_of_an_old_one(self):
         # Home Assistant still has another controller at the address that the router gave to the new device.
@@ -250,6 +251,30 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
         await self.firmware.locating["one"]
         await self.starts()  # without the window that waits for it
         self.assertEqual(await self.names(), ["Desk in HA"])
+
+    async def test_installed_again_goes_to_home_assistant_again(self):
+        # It is already in the dropdown, and someone once deleted it from Home Assistant.
+        self.firmware.data["added"] = [{"name": "Desk", "host": self.host, "mac": MAC, "pending": False}]
+        self.assertIn("and Home Assistant", await self.install_and_find())
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+
+    async def test_keeps_trying_until_home_assistant_has_it(self):
+        self.ha.error = "invalid_response"
+        self.assertIn("did not understand", await self.install_and_find())
+        self.assertEqual((self.ha.entries, self.ha.flows), ({}, 0))
+        self.ha.error = ""
+        await self.firmware.sync.check()
+        self.assertEqual(self.ha.entries, {MAC: self.host})
+
+    async def test_only_listed_below_another_one(self):
+        self.installed(mac=MAC)
+        self.firmware.data["added"] = [{"name": "Desk", "host": self.host, "mac": MAC, "pending": False}]
+        found = [{"name": "Desk", "host": "127.0.0.1:1", "mac": MAC, "shared": True}]
+        with unittest.mock.patch.object(home, "discover", unittest.mock.AsyncMock(return_value=(found, []))):
+            [listed] = (await self.dropdown())["listed"]
+            self.assertEqual((listed["host"], listed["home"]), (self.host, False))
+            await self.post(f"integrate/{listed['id']}")
+        self.assertEqual(self.ha.entries, {MAC: self.host})
 
     async def test_clear_removed(self):
         await self.post("add", {"host": self.host})

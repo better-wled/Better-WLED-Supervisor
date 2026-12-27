@@ -204,7 +204,7 @@
 	<div id="usb-console"></div>
 	<div id="usb-mode"><label>Install Mode: <input type="checkbox"></label><br>
 	<i>This option prevents the board from boot looping due to inadequate power.</i></div>
-	<button type="button" id="usb-connect">Connect</button><button type="button" id="usb-read">Only open the console</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
+	<button type="button" id="usb-powered" hidden>Plugged In</button><button type="button" id="usb-connect">Connect</button><button type="button" id="usb-read">Only open the console</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
 </dialog>
 <div id="toast" role="status"></div>
 
@@ -812,6 +812,7 @@ function openUsb(device, connected, installMode = false) {
   $("usb-progress").hidden = true;
   $("usb-help").textContent = "";
   $("usb-connect").hidden = $("usb-read").hidden = Boolean(connected);
+  $("usb-powered").hidden = true;
   $("usb-connect").textContent = "Connect";
   $("usb-step").classList.remove("spin");
   $("usb-mode").hidden = Boolean(connected) || !canInstallMode(device.board);
@@ -839,6 +840,9 @@ function openUsb(device, connected, installMode = false) {
 async function prepare(job) {
   const step = (text) => { if (job === installing) $("usb-step").textContent = text; };
   await send("build", job.id, { mac: job.usb?.mac });
+  await followed(job, step);
+}
+async function followed(job, step) {
   let preparing = true;
   const following = job.console.follow(`log/${job.id}`, () => preparing);
   try { await prepared(job, step); } finally { preparing = false; }
@@ -921,7 +925,7 @@ async function online(job, before) {
       try {
         const now = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
         asked ||= now?.configuration.asked !== before;
-        if (asked && now?.controller) { const message = `Done. ${job.name} is online at ${now.controller.host} and in the dropdown.`; step(message); await load(); return message; }
+        if (asked && now?.controller) ip = now.controller.host;
       } catch { /* ask again */ }
       if (seconds() > 60 && !asked && !late) late = true, step("Still waiting for it to connect to your WiFi. Check that the WiFi name and password are right and that it is in range.");
     }
@@ -955,26 +959,23 @@ async function install(job) {
     const firmware = await load(job.installMode ? "?install_mode" : "");
     if (job !== installing) return;
     const before = state.devices.find((d) => d.id === job.id).configuration.asked;
-    const write = async (file, erase) => {
+    const write = async (file) => {
       job.writing = true;
       $("usb-close").disabled = true;
       bar.removeAttribute("value");
       bar.hidden = false;
-      await usb.install(file, (part) => { bar.value = part; $("usb-step").textContent = `Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`; }, erase);
+      await usb.install(file, (part) => { bar.value = part; $("usb-step").textContent = `Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`; });
       bar.hidden = true;
       job.writing = false;
       $("usb-close").disabled = false;
       await usb.close();
     };
     step("Erasing…");
-    await write(firmware, true);
+    await write(firmware);
     const message = await online(job, before);
     if (!job.installMode || !message || job !== installing) return;
-    step("It works. Installing it again without Install Mode…");
-    const normal = await load("");
-    await usb.connect();
-    await write(normal, false);
-    step(`${message} Install Mode is off again. Unplug it and connect it to its own power supply.`);
+    step(`${message.startsWith("Done") ? "It works." : message} Unplug the device and plug it into its power supply. The full version is then installed over WiFi.`);
+    $("usb-powered").hidden = false;
   } catch (error) {
     bar.hidden = true;
     step(job.writing ? `Installing stopped: ${error.message} Unplug the device, plug it in again and retry.` : error.message);
@@ -984,6 +985,31 @@ async function install(job) {
     if (job === installing) { $("usb-connect").textContent = "Try again"; $("usb-connect").hidden = false; }
   } finally { if (job === installing) $("usb-step").classList.remove("spin"); }
 }
+/* It started on its own power supply: replace the firmware of Install Mode, over WiFi. */
+$("usb-powered").onclick = async () => {
+  const job = installing, step = steps(job), started = Date.now();
+  $("usb-powered").hidden = true;
+  $("usb-step").classList.add("spin");
+  try {
+    for (let last; ;) {
+      const { message } = await send("powered", job.id);
+      if (!message) break;
+      if (message !== last) step(last = message);
+      if (Date.now() - started > 120000) throw new Error("It is not on your WiFi yet. Check that it has power, then choose Plugged In again.");
+      await new Promise((done) => setTimeout(done, 2000));
+      if (job !== installing) return;
+    }
+    await followed(job, (text) => { if (job === installing) $("usb-step").textContent = text; });
+    const { controller } = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
+    if (!controller) throw new Error("The full version is installed, but the device does not answer yet. It is added by itself when it does.");
+    step("The full version is installed. Checking that it is in the dropdown and Home Assistant…");
+    step((await send("found", job.id, { mac: job.usb.mac, host: controller.host })).message);
+    await load();
+  } catch (error) {
+    step(error.message);
+    if (job === installing) $("usb-powered").hidden = false;
+  } finally { if (job === installing) $("usb-step").classList.remove("spin"); }
+};
 $("usb-close").onclick = () => $("usb").close();
 $("usb").oncancel = (event) => { if (installing?.writing) event.preventDefault(); };
 $("usb").onclose = () => { if (!installing?.writing) installing?.usb?.close(); installing = undefined; load(); };

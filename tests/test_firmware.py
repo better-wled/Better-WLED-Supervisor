@@ -949,6 +949,28 @@ class FirmwareTest(Base):
         self.assertEqual(await flags("?install_mode"), (size, (*normal[:-1], 1)))
         self.assertEqual((await flags(""), normal[-1]), ((size, normal), 0))
 
+    async def test_full_version_after_install_mode(self):
+        one = await self.add_existing()
+        app = self.client.app["firmware"]
+        self.trust_known(app)
+        self.wled.keys = self.wled.known_keys
+        self.wled.info["repo"], self.wled.device, self.wled.syncs = "better-wled/Better-WLED", one, True
+        async def powered():
+            return (await (await self.client.post(f"/firmware/powered/{one}", json={})).json())["message"]
+        with unittest.mock.patch.object(app, "controllers", return_value=[]):
+            self.assertIn("Waiting", await powered())
+        self.wled.started = "laptop"
+        self.assertIn("still in Install Mode", await powered())
+        self.assertEqual(app.jobs, [])
+        self.wled.started = "home"
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        self.assertEqual(await powered(), "")
+        job = await self.finished(one)
+        self.assertEqual((job["action"], job["state"]), ("finish", "done"), job["step"])
+        _, _, body = next(r for r in self.wled.requests if r[0].startswith("POST /update"))
+        self.assertEqual(image.LAYOUT.unpack_from(body, body.index(image.MARK))[-1], 0)
+        self.assertFalse(list((firmware.DATA / "backups").glob("*")))
+
     async def test_new_version_is_made_ready(self):
         one = await self.add_existing()
         app = self.client.app["firmware"]
