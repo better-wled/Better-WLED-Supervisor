@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.18.0
+
+- **Serial console** on the Firmware page shows everything a device on a USB port says, with its restart messages. It
+  goes on when you unplug the device and plug it in again
+- It only listens. The earlier console asked the device for its address, which could turn on Install Mode and so hide
+  why a device does not start. **Only open the console** now opens the new one, unless you tick Install Mode
+
 ## 1.17.0
 
 - A controller that keeps restarting stays on your WiFi. After three failed starts in a row, because its voltage dropped

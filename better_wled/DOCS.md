@@ -171,7 +171,11 @@ While firmware is installed, a console shows each step: what is copied, how much
 is back. Over USB, it also shows what the device itself says. Afterwards, find it on the Firmware page
 under **Console**, until the app restarts. It has no passwords, but it does have names and IP addresses.
 
-To see what a device says later, choose **Install over USB** and then **Only open the console**. Nothing is installed.
+### Serial console
+
+To see what a device says, plug it into your computer and open **Serial console** on the Firmware page. Nothing is
+installed or sent. **Restart device** shows its start from the beginning. You can unplug the device and plug it in again
+while the console is open. It may show your WiFi name and IP addresses, so check that before you share a copy.
 
 ### Install Mode
 

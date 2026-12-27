@@ -45,6 +45,9 @@ export function unavailable() {
   return "";
 }
 
+/* Without colour codes, and with a dot for what is not text. */
+const clean = (text) => text.replace(/\x1b\[[\d;]*m/g, "").replace(/\r/g, "").replace(/[\0-\x08\x0b-\x1f\x7f\ufffd]/g, "·");
+
 export class Device {
   /* Must be called from a click: the browser asks which device. Undefined if none was chosen. */
   static async choose() {
@@ -165,6 +168,61 @@ export class Device {
     }
     return ip;
   }
+
+  /* Show everything the device says, and send nothing: Install Mode starts when something is asked. It goes on
+     after the cable was unplugged, until going() ends it. online(open) says whether the port is open. */
+  async watch(going, show, online) {
+    const about = this.port.getInfo?.() || {};
+    const same = (port) => { const { usbVendorId, usbProductId } = port.getInfo(); return usbVendorId === about.usbVendorId && usbProductId === about.usbProductId; };
+    let failed = 0;
+    while (going()) {
+      const others = (await navigator.serial?.getPorts?.() || []).filter((port) => port !== this.port && same(port));
+      for (const port of [this.port, ...others]) {
+        try { await port.open({ baudRate: 115200 }); } catch { continue; }
+        this.port = this.watching = port;
+        failed = NaN; // it works, so from now on it was only unplugged
+        await port.setSignals({ dataTerminalReady: false, requestToSend: false }).catch(() => {}); // let it run
+        online(true);
+        this.reader = port.readable.getReader();
+        try { if (going()) await this.print(this.reader, show); } catch { /* it was unplugged */ }
+        this.reader.releaseLock();
+        this.reader = this.watching = undefined;
+        await port.close().catch(() => {});
+        online(false);
+        break;
+      }
+      if (going() && !this.watching && ++failed === 5) show("The port does not open. Close other programs that use it, or plug the device in again.");
+      if (going()) await new Promise((done) => setTimeout(done, 300));
+    }
+  }
+
+  async print(reader, show) {
+    const decoder = new TextDecoder();
+    let line = "", late;
+    const flush = () => { clearTimeout(late); if (line) show(clean(line)); line = ""; };
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) return;
+        const parts = (line + decoder.decode(value, { stream: true })).split("\n");
+        line = parts.pop();
+        for (const part of parts) show(clean(part));
+        clearTimeout(late);
+        late = setTimeout(flush, 500); // it may never end the line
+        if (line.length > 500) flush();
+      }
+    } finally { flush(); }
+  }
+
+  /* As its reset button does. */
+  async restart() {
+    const port = this.watching;
+    await port?.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await new Promise((done) => setTimeout(done, 100));
+    await port?.setSignals({ dataTerminalReady: false, requestToSend: false });
+  }
+
+  async stop() { await this.reader?.cancel().catch(() => {}); }
 
   async close() { try { await this.transport.disconnect(); } catch { /* it was unplugged */ } }
 }

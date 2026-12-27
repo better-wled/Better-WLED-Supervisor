@@ -25,7 +25,9 @@
 		dialog h2 { margin-top: 0; }
 		#dropdown, #devices { scroll-margin-top: 84px; }
 		progress { width: 100%; accent-color: #28f; }
-		#usb { width: 100%; }
+		#usb, #serial { width: 100%; }
+		#serial { max-width: 900px; }
+		#serial .better-console { height: 55vh; }
 		.saved::placeholder { color: #fff; opacity: 1; }
 		.spin::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: 8px; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
 		@keyframes turn { to { transform: rotate(1turn); } }
@@ -63,6 +65,11 @@
 		<button type="submit">Add</button><br>
 		<i>It is added to Home Assistant's WLED integration too. New devices are added by themselves when they connect. Remove only takes a controller out of the dropdown; Home Assistant keeps it.</i>
 	</form>
+	<div class="sec">
+		<h3>Serial console</h3>
+		<i>See what a device on a USB port of this computer says, such as why it does not start.</i><br>
+		<button type="button" id="open-serial">Open</button>
+	</div>
 	<div class="sec">
 		<h3>Backups</h3>
 		<i>Copies of settings and presets, saved before every update. The last one of each controller is kept. Passwords are not included.</i>
@@ -205,6 +212,12 @@
 	<div id="usb-mode"><label>Install Mode: <input type="checkbox"></label><br>
 	<i>This option prevents the board from boot looping due to inadequate power.</i></div>
 	<button type="button" id="usb-powered" hidden>Plugged In</button><button type="button" id="usb-connect">Connect</button><button type="button" id="usb-read">Only open the console</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
+</dialog>
+<dialog id="serial" aria-labelledby="serial-title">
+	<h2 id="serial-title">Serial console</h2>
+	<p id="serial-state" role="status"></p>
+	<div id="serial-output"></div>
+	<button type="button" id="serial-connect">Connect</button><button type="button" id="serial-restart">Restart device</button><button type="button" id="serial-copy">Copy</button><button type="button" id="serial-clear">Clear</button><button type="button" id="serial-close">Close</button>
 </dialog>
 <div id="toast" role="status"></div>
 
@@ -897,6 +910,7 @@ function read(job) {
   return job.usb.address(() => job === installing, { installMode: job.installMode, onaddress: (ip) => step(`Online at ${ip}. The console stays open until you close this window.`) });
 }
 $("usb-read").onclick = async () => {
+  if (!modeBox.checked) { $("usb").close(); openSerial(); $("serial-connect").click(); return; }
   const job = installing;
   try {
     const usb = await (await loadUsb()).Device.choose();
@@ -1015,6 +1029,58 @@ $("usb-powered").onclick = async () => {
 $("usb-close").onclick = () => $("usb").close();
 $("usb").oncancel = (event) => { if (installing?.writing) event.preventDefault(); };
 $("usb").onclose = () => { if (!installing?.writing) installing?.usb?.close(); installing = undefined; load(); };
+
+/* --- Serial console: only listens --- */
+let serial;
+function serialState(text, open = false) {
+  $("serial-state").textContent = text;
+  $("serial-restart").hidden = !open;
+}
+async function copyText(text, button) {
+  // The clipboard is only available with https; the older command also works without.
+  try { await navigator.clipboard.writeText(text); } catch {
+    const field = el("textarea", { value: text });
+    button.before(field);
+    field.select();
+    document.execCommand("copy");
+    field.remove();
+  }
+  button.textContent = "Copied";
+  setTimeout(() => { button.textContent = "Copy"; }, 2000);
+}
+function openSerial() {
+  serial = { console: new Console() };
+  $("serial-output").replaceChildren(serial.console.element);
+  $("serial-connect").hidden = false;
+  serialState("Plug the device into this computer. Nothing is sent to it.");
+  $("serial").showModal();
+  loadUsb().then((module) => {
+    const reason = module.unavailable();
+    if (reason) { $("serial-connect").hidden = true; serialState(reason); }
+  }, (error) => serialState(error.message));
+}
+$("open-serial").onclick = openSerial;
+$("serial-connect").onclick = async () => {
+  const now = serial;
+  try {
+    const usb = await (await loadUsb()).Device.choose();
+    if (!usb || now !== serial) return;
+    now.usb = usb;
+    $("serial-connect").hidden = true;
+    serialState("Connecting…");
+    const show = (text) => now.console.write(`${new Date().toLocaleTimeString([], { hour12: false })} ${text}`);
+    await usb.watch(() => now === serial, show, (open) => {
+      if (now !== serial) return;
+      show(open ? "--- Connected ---" : "--- Disconnected ---");
+      serialState(open ? "Connected. If nothing appears, choose Restart device." : "Disconnected. Plug it in again to go on.", open);
+    });
+  } catch (error) { if (now === serial) { $("serial-connect").hidden = false; serialState(error.message); } }
+};
+$("serial-restart").onclick = () => serial.usb.restart().catch((error) => serialState(error.message));
+$("serial-clear").onclick = () => serial.console.clear();
+$("serial-copy").onclick = () => copyText([...serial.console.element.children].map((line) => line.textContent).join("\n"), $("serial-copy"));
+$("serial-close").onclick = () => $("serial").close();
+$("serial").onclose = () => { const { usb } = serial; serial = undefined; usb?.stop(); };
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden && !$("list").hidden && state) load(); });
 load();
