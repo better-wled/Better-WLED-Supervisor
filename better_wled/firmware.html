@@ -26,12 +26,15 @@
 		#dropdown, #devices { scroll-margin-top: 84px; }
 		progress { width: 100%; accent-color: #28f; }
 		#usb { width: 100%; }
+		.saved::placeholder { color: #fff; opacity: 1; }
+		.spin::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: 8px; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: turn .8s linear infinite; }
+		@keyframes turn { to { transform: rotate(1turn); } }
 	</style>
 </head>
 <body>
 <div class="toprow"><button type="button" id="back">Back</button><button type="submit" form="edit" id="save" hidden>Save</button><hr></div>
 <h2 id="title">Firmware</h2>
-<p id="message" role="status">Loading...</p>
+<p id="message" class="spin" role="status">Loading...</p>
 
 <div id="list" hidden>
 	<form id="wifi" class="sec" autocomplete="off">
@@ -39,7 +42,6 @@
 		<i>For every device that has nothing else set. Stored only in Home Assistant and in the firmware of your own devices.</i><br>
 		<label>WiFi name (SSID): <input type="text" name="ssid" maxlength="32" required></label><br>
 		<label>WiFi password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
-		<i id="wifi-set"></i><br>
 		<label>WiFi power: <select name="power"></select></label><br>
 		<label>DNS server for fixed addresses: <input type="text" name="dns" maxlength="15" placeholder="8.8.8.8" spellcheck="false"></label><br>
 		<div class="err" role="alert"></div>
@@ -48,11 +50,11 @@
 	</form>
 	<div class="sec">
 		<span id="release"></span><br>
-		<button type="button" id="add">+ New Device</button><button type="button" id="check">Check for updates</button>
+		<button type="button" id="add">+ New Device</button><button type="button" id="check">Check for updates</button><button type="button" id="update-all" hidden>Update All</button>
 	</div>
 	<div id="devices"></div>
 	<form id="dropdown" class="sec" autocomplete="off">
-		<h3>Controllers in the dropdown</h3>
+		<h3>Active Controllers</h3>
 		<div id="listed"></div>
 		<div id="nearby"></div>
 		<hr class="sml">
@@ -116,8 +118,8 @@
 		<label>Device Name: <input type="text" name="name" maxlength="32" required></label><br>
 		<label>Board: <select name="board" required></select></label><br>
 		<i id="board-hint"></i>
-		<div id="laptop"><label>Laptop mode: <input type="checkbox" name="laptop"></label><br>
-		<i>For a board that keeps restarting on a laptop with “Brownout detector was triggered”. While its console is open here, it ignores low voltage, all GPIOs stay off and only WiFi works. Without the laptop, it starts normally.</i></div>
+		<div id="install-mode"><label>Install Mode: <input type="checkbox" name="install_mode"></label><br>
+		<i>This option prevents the board from boot looping due to inadequate power.</i></div>
 	</div>
 	<div class="sec">
 		<h3>WiFi</h3>
@@ -200,6 +202,8 @@
 	<progress id="usb-progress" max="1" hidden></progress>
 	<p id="usb-help"></p>
 	<div id="usb-console"></div>
+	<div id="usb-mode"><label>Install Mode: <input type="checkbox"></label><br>
+	<i>This option prevents the board from boot looping due to inadequate power.</i></div>
 	<button type="button" id="usb-connect">Connect</button><button type="button" id="usb-read">Only open the console</button><a class="btn" id="usb-file" download>Download the file</a><button type="button" id="usb-close">Close</button>
 </dialog>
 <div id="toast" role="status"></div>
@@ -229,7 +233,25 @@ function show(section) {
   scrollTo(0, 0);
 }
 
-function say(text) { $("message").textContent = text; $("message").hidden = !text; }
+/* The pressed button turns until the work is done, also when the list is drawn again meanwhile. */
+const pending = new Set();
+function turning(button, on) { button.classList.toggle("spin", on); button.disabled = on; }
+async function during(button, work) {
+  const { key } = button.dataset;
+  turning(button, true);
+  if (key) pending.add(key);
+  try { return await work(); } finally {
+    pending.delete(key);
+    turning(button, false);
+    const drawn = key && document.querySelector(`[data-key="${key}"]`);
+    if (drawn && drawn !== button) turning(drawn, false);
+  }
+}
+
+/* A saved password shows as stars. It is never sent to the browser; typing replaces it. */
+function secret(input, saved) { input.placeholder = saved ? "********" : ""; input.classList.toggle("saved", Boolean(saved)); }
+
+function say(text) { $("message").classList.remove("spin"); $("message").textContent = text; $("message").hidden = !text; }
 
 /* As in WLED: errors stay longer. */
 let toastTimer;
@@ -287,16 +309,17 @@ function poll() {
   }, 2000);
 }
 
-async function act(button, action, id, body) {
-  button.disabled = true;
-  try { await send(action, id, body); } catch (error) {
+const act = (button, action, id, body) => during(button, async () => {
+  try {
+    const { message } = await send(action, id, body);
+    await load();
+    if (message) showToast(message);
+  } catch (error) {
     await load();
     if (error.pin) askPin(error.message, (pin) => act(button, action, id, { ...body, pin }));
     else showToast(error.message, true);
-    return;
   }
-  await load();
-}
+});
 
 function askPin(message, then) {
   $("pin-text").textContent = message;
@@ -317,8 +340,10 @@ function draw() {
   drawBackups();
   drawKeys();
   drawHome();
+  $("update-all").hidden = !devices.some((d) => d.update || d.better_update);
+  for (const key of pending) { const button = document.querySelector(`[data-key="${key}"]`); if (button) turning(button, true); }
   if (focused) document.querySelector(`[data-key="${focused}"]`)?.focus();
-  $("wifi-set").textContent = state.wifi.set ? "A password is saved. Leave empty to keep it." : "";
+  secret(wifi.password, state.wifi.set);
   if (document.activeElement?.form !== wifi && !wifi.dataset.dirty) {
     powers(wifi.power, "WLED's default (19.5 dBm)", state.defaults.power);
     wifi.ssid.value = state.wifi.ssid;
@@ -330,7 +355,7 @@ function draw() {
 function found(controller) {
   const install = el("button", { type: "button", textContent: "Install Better WLED" });
   install.dataset.key = `${controller.mac}-install`;
-  install.onclick = () => convert(controller);
+  install.onclick = () => during(install, () => convert(controller));
   return el("div", { className: "sec" }, el("h3", { textContent: controller.name }), el("p", { textContent: `Running ${controller.ours ? "Better WLED" : "the regular WLED"} ${controller.version}.` }), install);
 }
 
@@ -384,7 +409,7 @@ function row(device, job) {
   else if (saved) parts.push(el("p", { textContent: `Configuration saved ${new Date(saved * 1000).toLocaleString()}.` }));
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;
-    parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
+    parts.push(el("p", { className: job.state === "failed" ? "err" : job.state === "done" ? "ok" : working ? "spin" : "", textContent: job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${minutes}` : job.step }));
     const shown = consoleOf(id);
     const details = el("details", { open: shown.open ?? working }, el("summary", { textContent: "Console" }), shown.view.element);
     details.ontoggle = () => { shown.open = details.open; if (details.open) { shown.view.settle(); shown.listen(); } };
@@ -452,17 +477,18 @@ function openEdit(device, fields = device || {}, now = {}) {
   for (const key of ["name", "board", "hostname", "usermods", "defines"]) edit[key].value = fields[key] ?? "";
   if (edit.board.selectedIndex < 0) edit.board.value = "";
   edit.board.onchange();
-  edit.laptop.checked = Boolean(fields.laptop);
   $("board-hint").textContent = now.board ?? "If you are not sure about an ordinary ESP32 board, choose ESP32.";
   edit.fixed.value = fields.ip ? "1" : "";
   edit.fixed.onchange();
   for (const box of addresses) (fields[box.dataset.name] || box.dataset.name === "dns" && state.defaults.dns || box.dataset.default).split(".").forEach((part, i) => { box.children[i].value = part; });
-  const ssid = device ? device.wifi.ssid : fields.ssid === state.wifi.ssid ? "" : fields.ssid;
-  edit.ssid.value = ssid ?? "";
+  const own = device ? device.wifi.ssid : fields.ssid, shared = !own || own === state.wifi.ssid;
+  const ssid = own || state.wifi.ssid, saved = shared ? state.wifi.set : now.password || device?.wifi.ssid;
+  edit.ssid.value = ssid;
+  edit.ssid.oninput = () => secret(edit.password, saved && edit.ssid.value === ssid);
+  edit.ssid.oninput();
   edit.ssid.required = !state.wifi.ssid && !device;
-  edit.ssid.placeholder = state.wifi.ssid;
-  edit.password.placeholder = now.password || device?.wifi.ssid ? "Saved" : "";
-  $("ssid-hint").textContent = state.wifi.ssid ? `Leave empty to use the global WiFi, ${state.wifi.ssid}.` : device ? "" : "It also becomes the global WiFi for your next devices.";
+  secret(edit.ap_password, device?.has_ap_password);
+  $("ssid-hint").textContent = state.wifi.ssid ? shared ? "From your global options." : `Your global WiFi is ${state.wifi.ssid}.` : device ? "" : "It also becomes the global WiFi for your next devices.";
   const common = state.defaults.power;
   powers(edit.power, common ? `Global (${common / 4} dBm)` : "WLED's default (19.5 dBm)", fields.power);
   edit.espnow.checked = Boolean(fields.espnow);
@@ -470,7 +496,7 @@ function openEdit(device, fields = device || {}, now = {}) {
   $("ap-clear").hidden = !device?.has_ap_password;
   $("pin-part").hidden = !device?.controller?.ours || Boolean(now.usb);
   $("pin-clear").hidden = !device?.has_pin;
-  edit.new_pin.placeholder = device?.has_pin ? "Saved" : "";
+  secret(edit.new_pin, device?.has_pin);
   $("delete").hidden = !device || Boolean(now.usb);
   $("edit-note").textContent = device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board or a build option also needs an update."
     : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that.";
@@ -478,7 +504,8 @@ function openEdit(device, fields = device || {}, now = {}) {
   show("edit");
   edit.name.focus();
 }
-edit.board.onchange = () => { $("laptop").hidden = state.boards.find((b) => b.id === edit.board.value)?.chip === "ESP8266"; };
+edit.board.onchange = () => { $("install-mode").hidden = !flow.usb || !canInstallMode(edit.board.value); };
+const canInstallMode = (board) => state.boards.find((b) => b.id === board)?.chip !== "ESP8266"; // it does not check its voltage
 edit.fixed.onchange = () => {
   $("addresses").hidden = !edit.fixed.value;
   for (const input of $("addresses").querySelectorAll("input")) input.disabled = !edit.fixed.value;
@@ -506,7 +533,7 @@ $("copy").onclick = () => copyFrom($("copy-from").value);
 async function copyFrom(mac, pin) {
   const alert = $("start").querySelector("[role=alert]"), name = $("copy-from").selectedOptions[0].textContent;
   alert.textContent = "";
-  $("copy").disabled = true;
+  turning($("copy"), true);
   try {
     const { token, fields, outputs, presets } = await send("take", mac, { pin });
     openEdit(undefined, fields, { take: token, note: `Copied from ${name}: ${contents(outputs, presets)}. Give the new device its own name.`
@@ -514,14 +541,14 @@ async function copyFrom(mac, pin) {
   } catch (error) {
     if (error.pin) askPin(error.message, (entered) => copyFrom(mac, entered));
     else alert.textContent = error.message;
-  } finally { $("copy").disabled = false; }
+  } finally { turning($("copy"), false); }
 }
 const count = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const contents = (outputs, presets) => `${count(outputs, "LED output")}, ${count(presets, "preset")} and all other settings`;
 
 $("start-usb").onclick = async () => {
   const info = $("start-usb-info");
-  $("start-usb").disabled = true;
+  turning($("start-usb"), true);
   let usb;
   try {
     usb = await (await loadUsb()).Device.choose();
@@ -551,7 +578,7 @@ $("start-usb").onclick = async () => {
   } catch (error) {
     info.textContent = error.message;
     usb?.close();
-  } finally { $("start-usb").disabled = false; }
+  } finally { turning($("start-usb"), false); }
 };
 function base64(bytes) {
   let text = "";
@@ -564,7 +591,7 @@ async function submit(pin) {
   const alert = edit.querySelector("[role=alert]"), now = flow, buttons = [$("submit"), $("save")];
   const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "ap_password", "power"].map((key) => [key, edit[key].value]));
   body.espnow = edit.espnow.checked;
-  body.laptop = edit.laptop.checked && !$("laptop").hidden;
+  const installMode = edit.install_mode.checked && !$("install-mode").hidden;
   body.clear_ap_password = edit.clear_ap_password.checked;
   body.wifi = { ssid: edit.ssid.value, password: edit.password.value };
   body.mac = now.usb?.mac || now.convert?.mac || editing?.mac || "";
@@ -572,7 +599,7 @@ async function submit(pin) {
   if (edit.clear_pin.checked || edit.new_pin.value) body.new_pin = edit.clear_pin.checked ? "" : edit.new_pin.value;
   Object.assign(body, { take: now.take, usb: Boolean(now.usb), pin });
   alert.textContent = "";
-  for (const button of buttons) button.disabled = true;
+  for (const button of buttons) turning(button, true);
   try {
     const { id } = await send("save", editing?.id, body);
     if (now.convert) await send("update", id).catch((error) => showToast(error.message, true));
@@ -581,11 +608,11 @@ async function submit(pin) {
     $("title").textContent = "Firmware";
     show("list");
     await load();
-    if (install) openUsb(state.devices.find((d) => d.id === id), now.usb);
+    if (install) openUsb(state.devices.find((d) => d.id === id), now.usb, installMode);
   } catch (error) {
     if (error.pin) askPin(error.message, submit);
     else alert.textContent = error.message;
-  } finally { for (const button of buttons) button.disabled = false; }
+  } finally { for (const button of buttons) turning(button, false); }
 }
 function leaveUsb() { flow.usb?.close(); flow = {}; }
 function close() { leaveUsb(); $("title").textContent = "Firmware"; show("list"); load(); }
@@ -593,18 +620,19 @@ $("cancel-edit").onclick = close;
 $("back").onclick = () => { if (edit.hidden && $("start").hidden) location.href = "../"; else close(); };
 $("delete").onclick = async () => {
   if (!confirm(`Delete ${editing.name} and its firmware from this list? The device itself is not changed.`)) return;
-  try { await send("delete", editing.id); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }
+  try { await during($("delete"), () => send("delete", editing.id)); } catch (error) { edit.querySelector("[role=alert]").textContent = error.message; return; }
   close();
 };
 $("add").onclick = openStart;
-$("check").onclick = (event) => act(event.target, "check").finally(() => { event.target.disabled = false; });
+$("check").onclick = () => act($("check"), "check");
+$("update-all").onclick = () => act($("update-all"), "update-all");
 
 wifi.oninput = () => { wifi.dataset.dirty = "1"; };
 wifi.onsubmit = async (event) => {
   event.preventDefault();
   const alert = wifi.querySelector("[role=alert]");
   alert.textContent = "";
-  try { await send("wifi", null, { ssid: wifi.ssid.value, password: wifi.password.value, power: wifi.power.value, dns: wifi.dns.value.trim() }); } catch (error) { alert.textContent = error.message; return; }
+  try { await during(event.submitter, () => send("wifi", null, { ssid: wifi.ssid.value, password: wifi.password.value, power: wifi.power.value, dns: wifi.dns.value.trim() })); } catch (error) { alert.textContent = error.message; return; }
   delete wifi.dataset.dirty;
   wifi.password.value = "";
   await load();
@@ -636,7 +664,7 @@ function offerReflash() {
 $("outdated").querySelector("button").onclick = offerReflash;
 $("reflash-close").onclick = () => $("reflash").close();
 $("reflash-start").onclick = async () => {
-  $("reflash-start").disabled = true;
+  turning($("reflash-start"), true);
   try {
     const { message } = await send("reflash");
     $("reflash").close();
@@ -644,7 +672,7 @@ $("reflash-start").onclick = async () => {
     showToast(message);
     $("devices").scrollIntoView();
   } catch (error) { $("reflash").querySelector("[role=alert]").textContent = error.message; }
-  finally { $("reflash-start").disabled = false; }
+  finally { turning($("reflash-start"), false); }
 };
 
 /* --- The dropdown --- */
@@ -655,13 +683,12 @@ function drawDropdown() {
   const button = (text, key, run) => {
     const b = el("button", { type: "button", textContent: text });
     b.dataset.key = `${key}-${text}`;
-    b.onclick = async () => {
-      b.disabled = true;
+    b.onclick = () => during(b, async () => {
       let answer, failed;
       try { answer = await run(); } catch (error) { failed = error; }
       await load();
       if (failed || answer.message) showToast(failed?.message || answer.message, Boolean(failed));
-    };
+    });
     return b;
   };
   const about = (d) => `${d.host}. ${d.online ? "" : "Not responding. "}${d.home ? "In Home Assistant." : "Not in Home Assistant's WLED integration."}`;
@@ -675,13 +702,13 @@ dropdown.onsubmit = async (event) => {
   event.preventDefault();
   const alert = dropdown.querySelector("[role=alert]"), submit = dropdown.querySelector("[type=submit]");
   alert.textContent = "";
-  submit.disabled = true;
+  turning(submit, true);
   try {
     const { message } = await send("add", null, { host: dropdown.host.value });
     dropdown.reset();
     await load();
     showToast(message);
-  } catch (error) { alert.textContent = error.message; } finally { submit.disabled = false; }
+  } catch (error) { alert.textContent = error.message; } finally { turning(submit, false); }
 };
 
 /* --- Configuration --- */
@@ -699,7 +726,7 @@ home.onsubmit = async (event) => {
   event.preventDefault();
   const alert = home.querySelector("[role=alert]");
   alert.textContent = "";
-  try { await send("home", null, { address: home.address.value }); } catch (error) { alert.textContent = error.message; return; }
+  try { await during(event.submitter, () => send("home", null, { address: home.address.value })); } catch (error) { alert.textContent = error.message; return; }
   delete home.dataset.dirty;
   await load();
   if (!offerReflash()) showToast("Address saved.");
@@ -720,7 +747,7 @@ extra.onsubmit = async (event) => {
   event.preventDefault();
   const alert = extra.querySelector("[role=alert]");
   alert.textContent = "";
-  try { await send("extra-key", null, { key: extra.key.value }); } catch (error) { alert.textContent = error.message; return; }
+  try { await during(event.submitter, () => send("extra-key", null, { key: extra.key.value })); } catch (error) { alert.textContent = error.message; return; }
   delete extra.dataset.dirty;
   await load();
   if (!offerReflash()) showToast(state.keys.extra ? "Extra key saved." : "Extra key removed.");
@@ -757,7 +784,7 @@ keyForm.onsubmit = async (event) => {
   alert.textContent = "";
   try {
     const [file] = keyForm.file.files;
-    const answer = await send(keyAction, null, { key: file ? await file.text() : keyForm.key.value, passphrase: keyForm.passphrase.value });
+    const answer = await during(event.submitter, async () => send(keyAction, null, { key: file ? await file.text() : keyForm.key.value, passphrase: keyForm.passphrase.value }));
     if (answer.key) {
       const link = el("a", { href: URL.createObjectURL(new Blob([answer.key], { type: "application/octet-stream" })), download: "better-wled-key" });
       link.click();
@@ -776,8 +803,9 @@ function loadUsb() {
 }
 
 let installing; // the device the dialog is about, and what is connected
-function openUsb(device, connected) {
-  installing = { id: device.id, name: device.name, board: device.board, laptop: device.laptop, usb: connected, console: new Console() };
+const modeBox = $("usb-mode").querySelector("input");
+function openUsb(device, connected, installMode = false) {
+  installing = { id: device.id, name: device.name, board: device.board, installMode, usb: connected, console: new Console() };
   $("usb-console").replaceChildren(installing.console.element);
   $("usb-title").textContent = `Install ${device.name}`;
   $("usb-file").hidden = true;
@@ -785,6 +813,9 @@ function openUsb(device, connected) {
   $("usb-help").textContent = "";
   $("usb-connect").hidden = $("usb-read").hidden = Boolean(connected);
   $("usb-connect").textContent = "Connect";
+  $("usb-step").classList.remove("spin");
+  $("usb-mode").hidden = Boolean(connected) || !canInstallMode(device.board);
+  modeBox.checked = false;
   $("usb").showModal();
   if (connected) return install(installing);
   $("usb-step").textContent = "Plug the device into this computer. Connect installs it and erases everything on it. The console only shows what it says.";
@@ -792,7 +823,7 @@ function openUsb(device, connected) {
   loadUsb().then((module) => {
     const reason = module.unavailable();
     if (!reason || job !== installing) return;
-    $("usb-connect").hidden = $("usb-read").hidden = true;
+    $("usb-connect").hidden = $("usb-read").hidden = $("usb-mode").hidden = true;
     $("usb-step").textContent = "Preparing the firmware…";
     prepare(job).then(() => {
       if (job !== installing) return;
@@ -832,11 +863,12 @@ function steps(job) {
 
 $("usb-connect").onclick = async () => {
   const job = installing;
-  $("usb-connect").disabled = true;
+  turning($("usb-connect"), true);
   try {
     const usb = await (await loadUsb()).Device.choose();
     if (!usb) return;
-    $("usb-read").hidden = true;
+    $("usb-read").hidden = $("usb-mode").hidden = true;
+    job.installMode ||= modeBox.checked;
     steps(job)("Connecting…");
     usb.listen((text) => job.console.step(text));
     await usb.connect();
@@ -850,13 +882,13 @@ $("usb-connect").onclick = async () => {
     $("usb-connect").hidden = true;
     await install(job);
   } catch (error) { steps(job)(error.message); }
-  finally { $("usb-connect").disabled = false; }
+  finally { turning($("usb-connect"), false); }
 };
 
 /* What the device says, until the window is closed. */
 function read(job) {
   const step = steps(job);
-  return job.usb.address(() => job === installing, { laptop: job.laptop, onaddress: (ip) => step(`Online at ${ip}. The console stays open until you close this window.`) });
+  return job.usb.address(() => job === installing, { installMode: job.installMode, onaddress: (ip) => step(`Online at ${ip}. The console stays open until you close this window.`) });
 }
 $("usb-read").onclick = async () => {
   const job = installing;
@@ -865,20 +897,21 @@ $("usb-read").onclick = async () => {
     if (!usb || job !== installing) return;
     job.usb = usb;
     usb.listen((text) => job.console.step(text));
-    $("usb-connect").hidden = $("usb-read").hidden = true;
-    steps(job)(job.laptop ? "Listening. The device is restarted in laptop mode." : "Listening to the device.");
+    $("usb-connect").hidden = $("usb-read").hidden = $("usb-mode").hidden = true;
+    job.installMode = modeBox.checked;
+    steps(job)("Listening to the device.");
     await read(job);
   } catch (error) { steps(job)(error.message); }
 };
 
-/* Wait until the new device is on the network, and add it. It says so over the cable; or this app hears from it. */
+/* Wait until the new device is on the network, and add it. Returns what to say about it, or "" if it did not. It says so over the cable; or this app hears from it. */
 async function online(job, before) {
   const step = steps(job);
   const started = Date.now(), seconds = () => (Date.now() - started) / 1000;
   let over = false;
   const waiting = () => !over && job === installing && seconds() < 240;
   step("Installed. Waiting for it to connect to your WiFi. Keep it plugged in.");
-  const cable = job.usb.address(waiting, { laptop: job.laptop }).catch(() => "");
+  const cable = job.usb.address(waiting, { installMode: job.installMode }).catch(() => "");
   let ip = "", asked = false, late = false;
   cable.then((found) => { ip = found; });
   try {
@@ -888,45 +921,60 @@ async function online(job, before) {
       try {
         const now = (await (await fetch("state")).json()).devices.find((d) => d.id === job.id);
         asked ||= now?.configuration.asked !== before;
-        if (asked && now?.controller) { step(`Done. ${job.name} is online at ${now.controller.host} and in the dropdown.`); await load(); return; }
+        if (asked && now?.controller) { const message = `Done. ${job.name} is online at ${now.controller.host} and in the dropdown.`; step(message); await load(); return message; }
       } catch { /* ask again */ }
       if (seconds() > 60 && !asked && !late) late = true, step("Still waiting for it to connect to your WiFi. Check that the WiFi name and password are right and that it is in range.");
     }
-    if (job !== installing) return;
+    if (job !== installing) return "";
     if (ip) {
       step(`Online at ${ip}. Adding it to the dropdown and Home Assistant…`);
       const { message } = await send("found", job.id, { mac: job.usb.mac, host: ip });
       step(message);
       await load();
-    } else step(asked
-      ? `${job.name} is connected and has its configuration, but this app cannot reach it. Look up its IP address in your router and add it under Controllers in the dropdown.`
+      return message;
+    }
+    step(asked
+      ? `${job.name} is connected and has its configuration, but this app cannot reach it. Look up its IP address in your router and add it under Active Controllers.`
       : "It did not connect to your WiFi. Check the WiFi name and password under Edit, and that it is in range. It is added by itself when it connects later.");
+    return "";
   } finally { over = true; await cable; }
 }
 
 async function install(job) {
   const step = steps(job), { usb } = job, bar = $("usb-progress");
   usb.listen((text) => job.console.step(text));
+  $("usb-step").classList.add("spin");
   try {
     step("Preparing the firmware…");
     await prepare(job);
-    const response = await fetch(`files/${job.id}/factory.bin`);
-    if (!response.ok) throw new Error("The firmware could not be loaded. Try again.");
-    const firmware = new Uint8Array(await response.arrayBuffer());
+    const load = async (mode) => {
+      const response = await fetch(`files/${job.id}/factory.bin${mode}`);
+      if (!response.ok) throw new Error("The firmware could not be loaded. Try again.");
+      return new Uint8Array(await response.arrayBuffer());
+    };
+    const firmware = await load(job.installMode ? "?install_mode" : "");
     if (job !== installing) return;
     const before = state.devices.find((d) => d.id === job.id).configuration.asked;
-    job.writing = true;
-    $("usb-close").disabled = true;
-    bar.removeAttribute("value");
-    bar.hidden = false;
+    const write = async (file, erase) => {
+      job.writing = true;
+      $("usb-close").disabled = true;
+      bar.removeAttribute("value");
+      bar.hidden = false;
+      await usb.install(file, (part) => { bar.value = part; $("usb-step").textContent = `Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`; }, erase);
+      bar.hidden = true;
+      job.writing = false;
+      $("usb-close").disabled = false;
+      await usb.close();
+    };
     step("Erasing…");
-    await usb.install(firmware, (part) => { bar.value = part; $("usb-step").textContent = `Installing… ${Math.floor(part * 100)}%. Keep it plugged in.`; });
-    bar.hidden = true;
-    job.writing = false;
-    $("usb-close").disabled = false;
-    await usb.close();
-    await online(job, before);
-    if (job.laptop && job === installing) await usb.address(() => job === installing, { laptop: true, onaddress() {} });
+    await write(firmware, true);
+    const message = await online(job, before);
+    if (!job.installMode || !message || job !== installing) return;
+    step("It works. Installing it again without Install Mode…");
+    const normal = await load("");
+    await usb.connect();
+    await write(normal, false);
+    step(`${message} Install Mode is off again. Unplug it and connect it to its own power supply.`);
   } catch (error) {
     bar.hidden = true;
     step(job.writing ? `Installing stopped: ${error.message} Unplug the device, plug it in again and retry.` : error.message);
@@ -934,7 +982,7 @@ async function install(job) {
     $("usb-close").disabled = false;
     await usb.close();
     if (job === installing) { $("usb-connect").textContent = "Try again"; $("usb-connect").hidden = false; }
-  }
+  } finally { if (job === installing) $("usb-step").classList.remove("spin"); }
 }
 $("usb-close").onclick = () => $("usb").close();
 $("usb").oncancel = (event) => { if (installing?.writing) event.preventDefault(); };

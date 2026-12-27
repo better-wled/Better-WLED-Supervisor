@@ -60,6 +60,9 @@ A controller with Better WLED has two versions, which **Info** and the Firmware 
 - **Better WLED version:** what this app adds to the firmware, such as signed updates and getting the
   configuration from Home Assistant. The app offers an update when that part changes. WLED stays at the version it has.
 
+**Update All** updates every controller that needs it, one after another. If one does not come back, the others are left
+as they are. When there is a new version, the app gets the firmware for your devices right away, so that updating is quick.
+
 If both are available, you can update both, or only Better WLED. A new WLED version always comes with the
 latest Better WLED. The Better WLED version is the version of the app that last changed the firmware, so it can
 be lower than the version of the app itself.
@@ -69,7 +72,7 @@ be lower than the version of the app itself.
 Under **Config**, these controllers have fewer settings, because Home Assistant does the rest:
 
 - **WiFi & Network** is view-only. Change it under **Edit** on the Firmware page.
-- **Better WLED > User Interface** and **Time** (time server, time zone and location) are the same for all
+- **Better WLED > User Interface** and **Date and Time** (time server, time zone and location) are the same for all
   controllers. Save them once; a controller that is off gets them within 15 minutes after it is back.
 - **Clock & Macros** has what differs per controller: clock overlay, countdown, buttons and schedules.
 - **Sync Interfaces** keeps syncing over UDP. MQTT, Alexa and Philips Hue are gone.
@@ -170,16 +173,15 @@ under **Console**, until the app restarts. It has no passwords, but it does have
 
 To see what a device says later, choose **Install over USB** and then **Only open the console**. Nothing is installed.
 
-### Laptop mode
+### Install Mode
 
-If the console keeps repeating **Brownout detector was triggered**, the board gets too little power. Try a shorter
-cable, another USB port or a hub with its own power supply first.
+If the console keeps repeating **Brownout detector was triggered**, the board gets too little power from the computer.
+Tick **Install Mode** before you install it over USB. The board then ignores low voltage, keeps all GPIOs off and only uses
+WiFi while the installer is connected. Once it is on your network, the app installs it again without Install Mode.
+Then connect it to its own power supply.
 
-Otherwise, tick **Laptop mode** in the form before you install. While the console is open, the device then ignores low
-voltage, keeps all GPIOs off, saves no WLED settings and only uses WiFi. It decides this when it starts,
-within a second or two of being asked over the cable; without the console, it starts normally, and low voltage restarts
-it again. If the voltage drops very low, it can still crash. The ESP8266 does not check its voltage, so it does
-not have this.
+If the voltage drops very low, it can still crash; try a shorter cable or a hub with its own power supply. The ESP8266 does
+not check its voltage, so it does not have this.
 
 ### Locked controllers
 
@@ -197,7 +199,7 @@ Passwords are not in a backup, because the controller does not hand them over.
 
 ## The controllers in the dropdown
 
-On the Firmware page, under **Controllers in the dropdown**:
+On the Firmware page, under **Active Controllers**:
 
 - **Add** a WLED by its IP address, or one that Home Assistant found on your network. It is added to Home
   Assistant's WLED integration too.

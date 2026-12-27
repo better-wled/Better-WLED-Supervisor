@@ -23,8 +23,14 @@
     hide(line);
   }
 
+  /* The button that was just pressed turns while the app is busy with it. */
+  let pressed;
+  document.addEventListener("click", (event) => { pressed = event.target.closest("button"); setTimeout(() => { pressed = undefined; }); }, true);
+
   async function send(path, body, type = "application/json") {
-    const response = await fetch(`${root}/${path}`, { method: "POST", headers: { "Content-Type": type }, body: type === "application/json" ? JSON.stringify(body) : body });
+    const button = pressed;
+    button?.classList.add("better-spin");
+    const response = await fetch(`${root}/${path}`, { method: "POST", headers: { "Content-Type": type }, body: type === "application/json" ? JSON.stringify(body) : body }).finally(() => button?.classList.remove("better-spin"));
     const answer = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(answer.error || "Better WLED did not answer. Try again.");
     return answer;
@@ -45,7 +51,7 @@
       const go = (text, href) => make("button", { type: "submit", textContent: text, onclick: () => { location.href = href; } });
       back.after(make("h3", { textContent: "Better WLED", className: "better-heading" }), make("i", { textContent: "The same for all your controllers" }),
         ...[find("ui")].filter(Boolean),
-        go("Time", `${root}/d/${id}/settings/time?all`), go("Devices & Firmware", `${root}/firmware/`),
+        go("Date and Time", `${root}/d/${id}/settings/time?all`), go("Devices & Firmware", `${root}/firmware/`),
         make("h3", { textContent: "This controller", className: "better-heading" }));
     },
 
@@ -55,6 +61,9 @@
       for (const part of document.querySelectorAll(".sec")) if (!part.contains(edit) && part !== section("ESP-NOW")) part.inert = true;
       for (const save of document.querySelectorAll("button[type=submit]")) hide(save);
       for (const name of ["scan", "wifi_add", "wifi_rem"]) hide(document.getElementById(name));
+      // The empty lines and separators around those buttons.
+      const [scan, remove] = ["scan", "wifi_rem"].map((name) => document.getElementById(name));
+      for (const e of [scan?.nextElementSibling, remove?.nextElementSibling, document.querySelector("#net0 > hr"), document.getElementById("wifi_entries")?.nextElementSibling]) if (/^[BH]R$/.test(e?.nodeName)) hide(e);
       hide(document.querySelector("#tx .warn"));
       document.Sf.onsubmit = (event) => event.preventDefault(); // the Enter key
       espnow();
@@ -81,7 +90,7 @@
         if (timers) timers.querySelector("h3").textContent = "Timer Presets";
         return;
       }
-      document.querySelector("h2").textContent = "Time";
+      document.querySelector("h2").textContent = "Date and Time";
       first.before(note("For all controllers with Better WLED. One that is off gets it later."));
       for (let n = first.nextElementSibling; n && n.nodeName !== "BUTTON"; n = n.nextElementSibling) hide(n);
       const form = document.Sf;
@@ -144,7 +153,7 @@
   }
 
   /* When the page has its values: they come as a script. Until then, do not show what is about to be hidden. */
-  const wait = make("style", { textContent: "body { visibility: hidden; } .better-heading { margin: 24px 0 4px; } " + (page === "settings" ? "body { height: auto !important; padding: 24px 0 40px; } " : "body { padding-bottom: 24px; } ") + "[inert] input, [inert] select { color: #999; background: #2a2a2a; }" });
+  const wait = make("style", { textContent: "body { visibility: hidden; } .better-heading { margin: 24px 0 4px; } " + (page === "settings" ? "body { height: auto !important; padding: 24px 0 40px; } " : "body { padding-bottom: 24px; } ") + "[inert] input, [inert] select { color: #999; background: #2a2a2a; } " + '.better-spin::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: 8px; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: better-turn .8s linear infinite; } @keyframes better-turn { to { transform: rotate(1turn); } }' });
   document.head.append(wait);
   const start = () => { if (start.done) return; start.done = true; try { pages[page]?.(); } finally { wait.textContent = wait.textContent.replace(/^body.*?}/, ""); } };
   if (page === "settings") document.addEventListener("DOMContentLoaded", start);

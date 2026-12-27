@@ -36,7 +36,9 @@
     .better-dialog input:not([type=checkbox]) { box-sizing: border-box; width: 100%; margin: 4px 0 0; padding: 10px; font: inherit; text-align: left; color: inherit; background: var(--c-3, #333); border: 1px solid var(--c-5, #555); border-radius: 10px; }
     .better-dialog [role=alert] { color: #f00; }
     .better-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 20px; }
-    .better-buttons .btn { margin: 0; }` }));
+    .better-buttons .btn { margin: 0; }
+    .better-spin::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: 8px; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: better-turn .8s linear infinite; }
+    @keyframes better-turn { to { transform: rotate(1turn); } }` }));
 
   /* --- The list of controllers --- */
   const ICON = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="1"/><path d="M10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>';
@@ -123,16 +125,18 @@
     ] : [];
     const pin = make("input", { type: "password", inputMode: "numeric", maxLength: 4, autocomplete: "off" });
     const pinRow = make("label", { hidden: true }, "PIN of this controller", pin);
-    const start = async (keep = false) => {
+    const start = async (pressed, keep = false) => {
       alert.textContent = "";
+      pressed.classList.add("better-spin");
       buttons.forEach((b) => { b.disabled = true; });
       try {
-        const body = { keep, pin: pin.value, ...(info.wifi_needed && { wifi: { ssid: ssid.value, password: password.value } }) };
-        const { id: job } = await api(`upgrade/${info.mac}`, body);
+        const body = { keep, all: !install, pin: pin.value, ...(info.wifi_needed && { wifi: { ssid: ssid.value, password: password.value } }) };
+        const { id: job, message } = await api(`upgrade/${info.mac}`, body);
         overlay.remove();
         shown = false;
-        progress(info, job);
+        progress(info, job, message);
       } catch (error) {
+        pressed.classList.remove("better-spin");
         alert.textContent = error.message;
         if (error.pin) { pinRow.hidden = false; pin.value = ""; }
         buttons.forEach((b) => { b.disabled = false; });
@@ -141,9 +145,9 @@
     };
     const buttons = [
       info.board
-        ? button(install ? "Install" : both ? "Update both" : "Update", () => start(info.kind === "better"))
+        ? button(install ? "Install" : "Update All", (event) => start(event.currentTarget, info.kind === "better"))
         : button("Choose the board", () => { location.href = `${root}/firmware/#new=${info.mac}`; }),
-      ...(info.board && both ? [button("Update only Better WLED", () => start(true))] : []),
+      ...(info.board && both ? [button("Update only Better WLED", (event) => start(event.currentTarget, true))] : []),
       button("Not now", async () => {
         overlay.remove();
         shown = false;
@@ -157,7 +161,8 @@
         : install
         ? `${info.name} runs the regular WLED ${info.version}. Better WLED can install version ${info.latest} over WiFi.`
         : `${info.name} runs WLED ${info.version}. Better WLED can install version ${info.latest} over WiFi.`),
-      ...(both ? [text(`Better WLED ${info.better} is also available; the controller has ${now}. A new WLED version always comes with it, or you can update only Better WLED and stay on WLED ${info.version}.`)] : []),
+      ...(both ? [text(`Better WLED ${info.better} is also available; the controller has ${now}. A new WLED version always comes with it, or you can update only Better WLED, and each controller stays on its WLED version.`)] : []),
+      ...(install ? [] : [text("This updates all your controllers that need it, one after another.")]),
       text("Your settings and presets are copied to Home Assistant first, and stay as they are."),
       ...(info.board ? wifi : [text("Better WLED could not tell which board this is, so choose it first.")]),
       pinRow,
@@ -167,13 +172,13 @@
     );
   }
 
-  async function progress(info, key) {
-    const step = make("p", { role: "status", textContent: "Starting…" });
+  async function progress(info, key, message) {
+    const step = make("p", { role: "status", className: "better-spin", textContent: "Starting…" });
     const close = button("Continue in the background", () => { open = false; overlay.remove(); });
     let open = true;
     const { Console } = await import(`${root}/firmware/usb/console.js`).catch(() => ({}));
     const view = Console && new Console();
-    const overlay = dialog(info.name, step, ...(view ? [view.element] : []), make("div", { className: "better-buttons" }, close));
+    const overlay = dialog(info.name, step, ...(message ? [text(message)] : []), ...(view ? [view.element] : []), make("div", { className: "better-buttons" }, close));
     let going = true;
     view?.follow(`${root}/firmware/log/${key}`, () => open && going);
     while (open) {
@@ -185,6 +190,7 @@
         step.textContent = job.state === "running" ? `${job.step}… ${job.files ? `${job.files} files, ` : ""}${time}` : job.step;
         if (!running) {
           going = false;
+          step.classList.remove("better-spin");
           close.textContent = "Close";
           if (job.state === "done" && job.action === "update") close.onclick = () => location.reload();
           return;

@@ -100,7 +100,7 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
         self.wled.keys, self.wled.device = [trust.load_private(self.firmware.data["keys"][0]).public_key()], "one"
         self.firmware.data["devices"]["one"] = {
             "name": name, "mac": mac, "board": "esp32dev", "hostname": "", "ip": "", "ap_password": "",
-            "wifi": {"ssid": "", "password": ""}, "usermods": "", "defines": "", "espnow": False, "laptop": False,
+            "wifi": {"ssid": "", "password": ""}, "usermods": "", "defines": "", "espnow": False,
         }
 
     async def starts(self, address=None):
@@ -204,6 +204,52 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("and Home Assistant", await self.post("found/one", {"mac": MAC, "host": self.host}))
         self.assertEqual((await self.names(), self.ha.entries), (["Desk in HA"], {MAC: self.host}))
         self.assertEqual(self.firmware.data["devices"]["one"]["mac"], MAC)
+
+    async def install_and_find(self):
+        """What the installer does once the device says its address over the cable."""
+        self.installed()
+        with unittest.mock.patch.object(firmware.ipaddress, "IPv4Address", str):  # the fake has a port
+            await self.post("found/one", {"mac": MAC, "host": self.host})
+
+    async def test_new_device_at_the_address_of_an_old_one(self):
+        # Home Assistant still has another controller at the address that the router gave to the new device.
+        self.ha.entries["112233445566"] = self.host
+        self.firmware.data["hidden"] = self.firmware.data["cleared"] = ["112233445566"]
+        self.ha.error = "cannot_connect"
+        await self.install_and_find()
+        self.assertEqual(await self.names(), ["Attic"])
+        self.ha.error = ""
+        await self.firmware.sync.check()
+        [listed] = (await self.dropdown())["listed"]
+        self.assertEqual((listed["name"], listed["host"], listed["hidden"]), ("Desk in HA", self.host, False))
+        self.assertEqual(await self.names(), ["Desk in HA"])
+
+    async def test_several_at_one_address(self):
+        # Home Assistant lists controllers that once were at an entry's address. Only one can be there now.
+        names = {"112233445566": "Old one", MAC: "Kitchen", "665544332211": "Older one"}
+        found = [{"name": name, "host": self.host, "mac": mac} for mac, name in names.items()]
+        with unittest.mock.patch.object(home, "discover", unittest.mock.AsyncMock(return_value=(found, []))):
+            self.assertEqual(await self.names(), ["Kitchen"])
+            self.assertEqual([d.mac for d in self.client.app["devices"].values()], [MAC])
+
+    async def test_home_assistant_has_an_earlier_address(self):
+        self.ha.entries[MAC] = "127.0.0.1:1"
+        self.ha.error = "unsupported_version"  # so it does not take the new one
+        await self.install_and_find()
+        [listed] = (await self.dropdown())["listed"]
+        self.assertEqual((listed["host"], listed["online"]), (self.host, True))
+
+    async def test_installed_again_after_it_was_removed(self):
+        self.firmware.data["hidden"] = self.firmware.data["cleared"] = [MAC]
+        self.installed()
+        async with self.client.session.get(
+            f"http://127.0.0.1:{self.firmware.sync.listening}/sync/one",
+            params={"mac": MAC, "nonce": "0" * 32, "have": "", "keys": trust.key_id(self.wled.keys[0])},
+        ) as response:
+            self.assertEqual(response.status, 200)
+        await self.firmware.locating["one"]
+        await self.starts()  # without the window that waits for it
+        self.assertEqual(await self.names(), ["Desk in HA"])
 
     async def test_clear_removed(self):
         await self.post("add", {"host": self.host})

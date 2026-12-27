@@ -10,6 +10,7 @@
 """
 
 import asyncio
+import collections
 import functools
 import hashlib
 import html
@@ -154,6 +155,37 @@ class Device:
             return self._version
 
 
+async def answering(app: web.Application, host: str) -> str:
+    """The MAC address of the controller at an address, remembered for a minute. Empty if none answers."""
+    checked, mac = app["answered"].get(host, (float("-inf"), ""))
+    if time.monotonic() - checked > 60:
+        try:
+            async with app["http"].get(f"http://{host}/json/info", timeout=aiohttp.ClientTimeout(total=4)) as response:
+                response.raise_for_status()
+                mac = home.clean_mac(firmware.sync.loads(await response.read())["mac"])
+        except (*CONTROLLER_ERRORS, KeyError, TypeError):
+            mac = ""
+        app["answered"][host] = time.monotonic(), mac
+    return mac
+
+
+async def settle(app: web.Application, entries: list[dict], ours: set[str]) -> list[dict]:
+    """Decide between entries that contradict each other: two controllers at one address, or one at two.
+
+    Home Assistant keeps controllers it once saw at an address, also when the router has given that to another.
+    """
+    macs, hosts = collections.defaultdict(set), collections.defaultdict(set)
+    for entry in entries:
+        if entry["mac"]:
+            macs[entry["host"]].add(entry["mac"])
+            hosts[entry["mac"]].add(entry["host"])
+    doubtful = {host for host, there in macs.items() if len(there) > 1 or any(len(hosts[mac]) > 1 for mac in there)}
+    there = dict(zip(doubtful, await asyncio.gather(*(answering(app, host) for host in doubtful)), strict=True))
+    right = [e for e in entries if not e["mac"] or (there.get(e["host"]) or e["mac"]) == e["mac"]]
+    return sorted(right, key=lambda e: bool(e["mac"]) and (
+        2 if len(macs[e["host"]]) > 1 and e["mac"] not in ours else 1) - (there.get(e["host"]) == e["mac"]) * 2)
+
+
 async def refresh_devices(app: web.Application) -> None:
     """All controllers: from the app's options, from Home Assistant, and those this app added itself."""
     options = json.loads(OPTIONS.read_text()) if OPTIONS.exists() else {}
@@ -167,14 +199,18 @@ async def refresh_devices(app: web.Application) -> None:
     added = [{**entry, "name": names.get(entry["mac"], entry["name"])} for entry in data["added"]]
     # Until Home Assistant has the new address of a controller, this app's is the right one.
     fresh, settled = [e for e in added if e["pending"]], [e for e in added if not e["pending"]]
-    devices, macs = {}, set()
+    entries = []
     for entry in listed + fresh + app["discovered"] + settled:
+        if firmware.HOST.fullmatch(entry["host"]):
+            entries.append(entry)
+        else:
+            log.warning("Ignoring %s: %r is not a host name or IP address", entry["name"], entry["host"])
+    devices, macs, taken = {}, set(), {}
+    ours = {entry["mac"] for entry in added} | set(names)
+    for entry in await settle(app, entries, ours):
         name, host, mac = entry["name"], entry["host"], entry["mac"]
-        if not firmware.HOST.fullmatch(host):
-            log.warning("Ignoring %s: %r is not a host name or IP address", name, host)
-            continue
         device = Device(name, host)
-        if mac and mac in macs:
+        if mac and (mac in macs or taken.setdefault(device.id, mac) != mac):
             continue
         if device.id not in devices:  # the options come first, so their name wins
             devices[device.id] = app["devices"].get(device.id, device)
@@ -415,7 +451,7 @@ async def sessions(app: web.Application):
 
 def create_app() -> web.Application:
     app = web.Application(middlewares=[only_ingress], client_max_size=16 * 1024**2)
-    app["devices"], app["discovered"], app["nearby"] = {}, [], []
+    app["devices"], app["discovered"], app["nearby"], app["answered"] = {}, [], [], {}
     app.cleanup_ctx.append(sessions)
     app.router.add_get("/", show_index)
     app.router.add_get("/devices", list_devices)

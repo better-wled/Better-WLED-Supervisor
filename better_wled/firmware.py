@@ -63,7 +63,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
 BETTER_VERSION = "1.15.0"
 KEEP_BACKUPS = 1  # of each controller
-CHECK_EVERY = 6 * 3600
+CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
 # Home Assistant runs on the same machine and always goes first. In bytes:
 START_MEMORY = 500 * 2**20    # free memory needed to start building; a build takes up to 390
@@ -230,7 +230,6 @@ def clean_device(data: dict, old: dict) -> dict:
         "defines": "\n".join(defines),
         "power": clean_power(data.get("power")),
         "espnow": data.get("espnow") is True,
-        "laptop": data.get("laptop") is True,
         "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
         "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
     }
@@ -398,6 +397,7 @@ class Job:
     backup: str = ""  # the one to restore
     keep: bool = False  # update only Better WLED, and stay on the controller's WLED version
     batch: bool = False  # one of several that stop when a controller does not come back
+    auto: bool = False  # firmware made ready before someone asks for it
     state: str = "waiting"  # waiting, running, done, failed, cancelled
     step: str = "Waiting for the job before it"
     log: collections.deque = dataclasses.field(default_factory=lambda: collections.deque(maxlen=400))
@@ -475,6 +475,7 @@ class Firmware:
         self.locating: dict[str, asyncio.Task] = {}  # by device
         self.preparing = ""  # a WLED release whose ready-made firmware is not there yet
         self.check_lock = asyncio.Lock()
+        self.tried: dict[str, str] = {}  # by device: the firmware that was made ready by itself
 
     def save(self) -> None:
         temporary = self.file.with_suffix(".tmp")
@@ -513,6 +514,8 @@ class Firmware:
                     self.save()
                     log.info("Latest WLED release: %s", tag)
                 self.check_error = ""
+                if self.preparing:
+                    self.checked += 600 - CHECK_EVERY
             except (*NETWORK_ERRORS, configparser.Error) as err:
                 log.warning("Could not check for WLED releases: %r", err)
                 self.check_error = "Could not check GitHub for new WLED versions."
@@ -521,7 +524,26 @@ class Firmware:
     async def check_regularly(self) -> None:
         while True:
             await self.check_release()
+            try:
+                await self.make_ready()
+            except Exception as err:  # noqa: BLE001 - it is also made when someone updates
+                log.warning("Could not prepare new firmware: %s", sync.brief(err))
             await asyncio.sleep(300)
+
+    async def make_ready(self) -> None:
+        """As soon as there is a new version, get the firmware of all installed devices, so that updating is quick."""
+        tag, behind = self.data["release"].get("tag", ""), []
+        for device_id, device in self.data["devices"].items():
+            image = self.image(device_id)
+            if tag and image and (image["version"], image.get("better")) != (tag.removeprefix("v"), BETTER_VERSION):
+                if self.tried.get(device_id) != (wanted := self.fingerprint(device_id, device, tag)):
+                    behind.append((device_id, wanted))
+        if not behind or not await self.is_ready(tag):
+            return
+        for device_id, wanted in behind:
+            self.tried[device_id] = wanted
+            with contextlib.suppress(Invalid):
+                self.queue(device_id, "build", auto=True)
 
     # --- Devices -------------------------------------------------------------------------------
 
@@ -645,6 +667,9 @@ class Firmware:
                         there = any(entry["mac"] == mac for entry in self.app["discovered"])
                         removed = mac in self.data["hidden"] or any(
                             entry["mac"] == mac and not entry["pending"] for entry in self.data["added"])
+                        self.app["answered"].clear()
+                        if mac not in self.data["hidden"]:
+                            self.unhide(host)  # that was another one, at the same address
                         self.remember(device["name"], host, mac, pending=there or not removed)
                         await self.integrate()
                         return
@@ -712,6 +737,7 @@ class Firmware:
             raise Invalid("Unexpected request.")
         device["mac"] = mac
         self.unhide(host, mac)
+        self.app["answered"].clear()
         for wait in REACH_WAITS:
             await asyncio.sleep(wait)
             if reached := await self.is_device(host, device_id, mac):
@@ -1185,18 +1211,20 @@ class Firmware:
         return [job]
 
     def add_job(self, key: str, name: str, action: str, backup: str = "", keep: bool = False,
-                batch: bool = False) -> None:
-        if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
+                batch: bool = False, auto: bool = False) -> None:
+        # One that only makes firmware ready does not get in the way: this one waits for it.
+        if any(j.device == key and j.state in ("waiting", "running") and (auto or not j.auto) for j in self.jobs):
             raise Invalid("Something is already being done for this device.")
         self.jobs = [job for job in self.jobs if job.device != key]
-        self.jobs.append(Job(key, name, action, backup, keep, batch))
+        self.jobs.append(Job(key, name, action, backup, keep, batch, auto))
         self.wake.set()
 
     def key(self, mac: str) -> str:
         """Jobs for a controller belong to its device, if it has one."""
         return next((i for i, d in self.data["devices"].items() if d["mac"] == mac), mac)
 
-    def queue(self, device_id: str, action: str, keep: bool = False, batch: bool = False) -> None:
+    def queue(self, device_id: str, action: str, keep: bool = False, batch: bool = False,
+              auto: bool = False) -> None:
         device = self.data["devices"][device_id]
         if not self.wifi(device)["ssid"]:
             raise Invalid("Enter your Wi-Fi details first.")
@@ -1207,7 +1235,7 @@ class Firmware:
             raise Invalid("Enter the address of this Home Assistant first. Controllers get their configuration from it.")
         if not self.data["release"].get("tag"):
             raise Invalid("WLED's latest version is not known yet. Check your internet connection.")
-        self.add_job(device_id, device["name"], action, keep=keep, batch=batch)
+        self.add_job(device_id, device["name"], action, keep=keep, batch=batch, auto=auto)
 
     async def cancel(self, device_id: str) -> None:
         for job in self.jobs:
@@ -1448,6 +1476,11 @@ class Firmware:
         temporary.rename(base)
         for old in sorted(base.parent.iterdir(), key=lambda path: path.stat().st_mtime)[:-KEEP_BASES]:
             shutil.rmtree(old, ignore_errors=True)
+
+    def with_install_mode(self, device_id: str) -> bytes:
+        folder = self.cache / "images" / device_id
+        factory, own = (folder / "factory.bin").read_bytes(), (folder / "firmware.bin").read_bytes()
+        return factory[:-len(own)] + image.install_mode(own)
 
     def compose(self, device_id: str, device: dict, tag: str, base: pathlib.Path) -> None:
         about = json.loads((base / "base.json").read_text())
@@ -1855,7 +1888,7 @@ class Firmware:
         if not tag:
             return {"reason": "Better WLED could not get WLED's latest version from GitHub. Check Home Assistant's "
                               "internet connection and try again."} if asked else {}
-        if any(j.device == key and j.state in ("waiting", "running") for j in self.jobs):
+        if any(j.device == key and j.state in ("waiting", "running") and not j.auto for j in self.jobs):
             return {"reason": "Better WLED is already working on this controller. See the Firmware page."} if asked else {}
         older = version_key(version) < version_key(tag)
         better = str(info.get("better", ""))
@@ -1892,7 +1925,32 @@ class Firmware:
         boards = self.data["release"].get("boards", [])
         return next((board["id"] for board in boards if board["release"] == release), None)
 
-    async def upgrade(self, mac: str, wifi: dict | None, keep: bool = False) -> str:
+    async def update_all(self, keep: bool = False, first: str = "") -> str:
+        """Update every controller with Better WLED that is behind, one after another. first: is being updated already.
+
+        keep: only Better WLED, so that each stays on its WLED version.
+        """
+        tag, started, skipped = self.data["release"].get("tag", ""), [], []
+        for controller in sorted(await self.controllers(), key=lambda c: c["name"].lower()):
+            key = self.key(controller["mac"])
+            behind = version_key(controller["better"]) < version_key(BETTER_VERSION) or (
+                tag and not keep and version_key(controller["version"]) < version_key(tag))
+            if not controller["ours"] or not behind or key == first:
+                continue
+            try:
+                await self.unlock(controller["host"], controller["mac"])
+                await self.upgrade(controller["mac"], None, keep, batch=True)
+                started.append(controller["name"])
+            except (Invalid, PinNeeded, *NETWORK_ERRORS) as err:
+                skipped.append(f"{controller['name']} ({sync.brief(err)})")
+        self.save()
+        if not started and not skipped:
+            return "" if first else "All controllers are up to date."
+        return " ".join(filter(None, [
+            started and f"{'Then' if first else 'Updating'} {', '.join(started)}{', one after another' if started[1:] else ''}.",
+            skipped and f"Not included: {', '.join(skipped)}."]))
+
+    async def upgrade(self, mac: str, wifi: dict | None, keep: bool = False, batch: bool = False) -> str:
         """Take a controller from the offer to a running update."""
         key = self.key(mac)
         controller = next((c for c in await self.controllers() if c["mac"] == mac), None)
@@ -1916,7 +1974,7 @@ class Firmware:
                 raise Invalid("Enter your Wi-Fi details.")
             key = secrets.token_hex(4)
             self.data["devices"][key] = device
-        self.queue(key, "update", keep)
+        self.queue(key, "update", keep, batch)
         return key
 
 
@@ -2054,12 +2112,18 @@ async def change(request: web.Request) -> web.Response:
                 firmware.mark("keys")
         elif action == "reflash" and device_id is None:
             return web.json_response({"message": await firmware.reflash()})
+        elif action == "update-all" and device_id is None:
+            return web.json_response({"message": await firmware.update_all()})
         elif action in ("upgrade", "backup", "dismiss") and re.fullmatch(r"[0-9a-f]{12}", device_id or ""):
             mac = device_id
             if action != "dismiss":
                 await firmware.unlock_for(mac, body.get("pin"))
             if action == "upgrade":
-                device_id = await firmware.upgrade(mac, body.get("wifi"), body.get("keep") is True)
+                keep, everyone = body.get("keep") is True, body.get("all") is True
+                device_id = await firmware.upgrade(mac, body.get("wifi"), keep, batch=everyone)
+                if everyone:
+                    message = await firmware.update_all(keep, first=device_id)
+                    return web.json_response({"id": device_id, "message": message})
             elif action == "backup":
                 device_id = firmware.key(mac)
                 name = next(
@@ -2184,6 +2248,7 @@ async def change(request: web.Request) -> web.Response:
                 if other := next((d for i, d in devices.items() if d["mac"] == mac and i != device_id), None):
                     raise Invalid(f"The device you connected is {other['name']}.")
                 devices[device_id]["mac"] = mac
+                firmware.unhide(mac)
             firmware.queue(device_id, action, body.get("keep") is True)
         elif action == "check" and device_id is None:
             await firmware.check_release(force=True)
@@ -2245,6 +2310,8 @@ async def get_file(request: web.Request) -> web.StreamResponse:
     headers = {"Cache-Control": "no-store"}
     safe = re.sub(r"[^A-Za-z0-9]+", "-", device["name"]).strip("-") or "device"
     headers["Content-Disposition"] = f'attachment; filename="WLED_{image["version"]}_{safe}_{name}"'
+    if name == "factory.bin" and "install_mode" in request.query:
+        return web.Response(body=await asyncio.to_thread(firmware.with_install_mode, device_id), headers=headers)
     return web.FileResponse(firmware.cache / "images" / device_id / name, headers=headers)
 
 

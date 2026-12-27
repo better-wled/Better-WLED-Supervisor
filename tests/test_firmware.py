@@ -567,10 +567,10 @@ class FirmwareTest(Base):
         self.assertEqual(built(clean)[1:13], [
             1, WIFI["ssid"].encode(), WIFI["password"].encode(), b"Desk", b"desk-1", b"12345678",
             bytes((192, 168, 1, 50)), bytes((192, 168, 1, 1)), bytes((255, 255, 255)), bytes((8, 8, 8, 8)), 34, b"one"])
-        self.assertEqual((built(clean)[-1], built({**clean, "laptop": True})[-1]), (0, 1))
+        self.assertEqual((built(clean)[-1], built({**clean, "laptop": True})[-1]), (0, 0))  # saved by 1.15.0
         self.assertEqual(built(clean)[13:16], [b"192.0.2.1", 0 + app.sync.home()[1], 1])
         # LEDs and pins are WLED's own settings, also for devices saved by earlier versions of the app.
-        old = {key: value for key, value in clean.items() if key not in (*ADDRESS, "dns", "power", "espnow", "laptop")}
+        old = {key: value for key, value in clean.items() if key not in (*ADDRESS, "dns", "power", "espnow")}
         old.update(outputs=[{"type": "WS2812_RGB", "pins": "16", "count": 60}], milliamps=3000, relay=12)
         self.assertEqual(built(old)[7:12], [b"", b"", b"", b"", 0])
         for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
@@ -937,6 +937,57 @@ class FirmwareTest(Base):
             await self.post(f"build/{one}")
             self.assertIn("could not be downloaded", (await self.finished(one))["step"])
         self.assertFalse((firmware.DATA / "cache/source").exists())
+
+    async def test_install_mode_only_changes_what_is_downloaded(self):
+        one = await self.add_existing()
+        await self.post(f"build/{one}")
+        await self.finished(one)
+        async def flags(query):
+            content = await (await self.client.get(f"/firmware/files/{one}/factory.bin{query}")).read()
+            return len(content), image.LAYOUT.unpack_from(content, content.index(image.MARK))
+        size, normal = await flags("")
+        self.assertEqual(await flags("?install_mode"), (size, (*normal[:-1], 1)))
+        self.assertEqual((await flags(""), normal[-1]), ((size, normal), 0))
+
+    async def test_new_version_is_made_ready(self):
+        one = await self.add_existing()
+        app = self.client.app["firmware"]
+        await app.make_ready()
+        self.assertEqual(app.jobs, [])  # never installed
+        await self.post(f"build/{one}")
+        await self.finished(one)
+        about = firmware.DATA / f"cache/images/{one}/image.json"
+        about.write_text(json.dumps({**json.loads(about.read_text()), "better": "1.0.0", "fingerprint": "old"}))
+        with unittest.mock.patch.object(app, "is_ready", return_value=False):
+            await app.make_ready()
+        self.assertFalse(any(job.auto for job in app.jobs))
+        with unittest.mock.patch.object(app, "is_ready", return_value=True):
+            await app.make_ready()
+            [job] = app.jobs
+            self.assertTrue(job.auto)
+            await self.post(f"build/{one}")  # someone does not have to wait
+            self.assertEqual([j.auto for j in app.jobs], [False])
+            await self.finished(one)
+            self.assertEqual(app.image(one)["better"], firmware.BETTER_VERSION)
+            await app.make_ready()
+        self.assertEqual([j.auto for j in app.jobs], [False])
+
+    async def test_update_all(self):
+        app = self.client.app["firmware"]
+        await self.post("check")
+        def controller(name, mac, better="1.0.0", ours=True):
+            return {"id": name, "name": name, "host": name, "mac": mac, "version": "16.1.0", "better": better, "ours": ours}
+        there = [controller("Desk", "a" * 12), controller("Attic", "b" * 12), controller("New", "c" * 12, firmware.BETTER_VERSION),
+                 controller("Regular", "d" * 12, "", False), controller("Locked", "e" * 12)]
+        async def unlock(host, mac, pin=""):
+            if host == "Locked":
+                raise firmware.PinNeeded("PIN")
+        with (unittest.mock.patch.object(app, "controllers", return_value=there), unittest.mock.patch.object(app, "unlock", unlock),
+              unittest.mock.patch.object(app, "upgrade", return_value="x") as upgrade):
+            self.assertEqual(await app.update_all(), "Updating Attic, Desk, one after another. Not included: Locked (PIN).")
+            self.assertEqual([call.args[0] for call in upgrade.call_args_list], ["b" * 12, "a" * 12])
+            there[:] = there[2:4]
+            self.assertEqual((await app.update_all(), await app.update_all(first="x")), ("All controllers are up to date.", ""))
 
     async def test_new_release_waits_for_its_firmware(self):
         self.latest, self.preparing = "v16.2.0", True

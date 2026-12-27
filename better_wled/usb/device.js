@@ -63,6 +63,7 @@ export class Device {
   listen(onsay) { this.onsay = onsay; this.lines.splice(0).forEach(onsay); }
 
   async connect() {
+    this.transport = new Transport(this.port); // also when it was used before
     this.loader = new ESPLoader({ transport: this.transport, baudrate: 460800, romBaudrate: 115200, terminal: { clean() {}, write() {}, writeLine: (text) => { if (text.trim()) this.say(text.trim()); } } });
     try { await this.loader.main(); } catch (error) {
       await this.close();
@@ -89,17 +90,18 @@ export class Device {
     return null;
   }
 
-  async install(firmware, progress) {
+  /* erase: also what is not in the file, such as WLED's settings. */
+  async install(firmware, progress, erase = true) {
     await this.loader.writeFlash({
       fileArray: [{ data: firmware, address: 0 }], flashMode: "keep", flashFreq: "keep", flashSize: "keep",
-      eraseAll: true, compress: true, reportProgress: (_, written, total) => progress(written / total),
+      eraseAll: erase, compress: true, reportProgress: (_, written, total) => progress(written / total),
     });
     await this.loader.after("hard_reset");
   }
 
   /* After installing: wait until WLED says over the cable that it is on the network. Its address, or "" if
      waiting() ended it. With onaddress, it tells the address and keeps listening. Chips with USB of their own disappear for a moment when they restart. */
-  async address(waiting, { laptop = false, onaddress } = {}) {
+  async address(waiting, { installMode = false, onaddress } = {}) {
     const { usbVendorId } = this.port.getInfo?.() || {};
     while (waiting()) {
       const again = usbVendorId === ESPRESSIF && navigator.serial?.getPorts
@@ -107,7 +109,8 @@ export class Device {
       for (const port of [this.port, ...again]) {
         try { await port.open({ baudRate: 115200 }); } catch { continue; }
         try {
-          const ip = await this.ask(port, waiting, laptop, onaddress);
+          const ip = await this.ask(port, waiting, installMode, onaddress);
+          this.port = port;
           if (ip) return ip;
         } catch { /* it was unplugged or restarted */ } finally { await port.close().catch(() => {}); }
       }
@@ -116,9 +119,9 @@ export class Device {
     return "";
   }
 
-  async ask(port, waiting, laptop, onaddress) {
+  async ask(port, waiting, installMode, onaddress) {
     const signals = (requestToSend) => port.setSignals({ dataTerminalReady: false, requestToSend }).catch(() => {});
-    if (laptop && !this.restarted) { // laptop mode is chosen when it starts, so start it once while asking
+    if (installMode && !this.restarted) { // Install Mode is chosen when it starts, so start it once while asking
       this.restarted = true;
       await signals(true);
       await new Promise((done) => setTimeout(done, 100));
@@ -130,7 +133,7 @@ export class Device {
       for (const byte of bytes) {
         if (byte !== 10 && line.length < 300) { line.push(byte); continue; }
         const text = line.filter((b) => b >= 32 && b < 127);
-        if (text.length > 1 && text.length >= line.length * 0.8) this.say(`Device: ${String.fromCharCode(...text)}`); // not noise
+        if (text.length > 1 && text.length >= line.length * 0.8) this.say(`Device: ${String.fromCharCode(...text).replace("Laptop mode", "Install Mode")}`); // not noise
         line = [];
       }
     };
@@ -153,8 +156,8 @@ export class Device {
     try {
       while (!ip && !ended && waiting()) {
         await writer.write(ASK);
-        // In laptop mode more often: whenever it starts, it only listens for a moment.
-        for (let i = 0; i < (laptop ? 2 : 10) && !ip && !ended && waiting(); i++) await new Promise((done) => setTimeout(done, 200));
+        // In Install Mode more often: whenever it starts, it only listens for a moment.
+        for (let i = 0; i < (installMode ? 2 : 10) && !ip && !ended && waiting(); i++) await new Promise((done) => setTimeout(done, 200));
       }
     } finally {
       await reader.cancel().catch(() => {});

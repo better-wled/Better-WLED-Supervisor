@@ -197,6 +197,7 @@ class Sync:
         self.firmware.came(device_id, mac, request.remote or "")
         if not request.query.get("have"):  # new or erased, so it uses what is in its firmware
             self.firmware.data["unsent"].pop(device_id, None)
+            self.firmware.unhide(mac)  # just installed, so it is wanted in the dropdown
         log.info("%s asked for its configuration: %s", self.firmware.data["devices"][device_id]["name"],
                  "nothing saved yet" if not index
                  else "unchanged" if request.query.get("have") == index["revision"] else "sent")

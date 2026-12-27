@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.16.0
+
+- Newly installed devices that did not appear in the dropdown now do. It went wrong when Home Assistant still knew
+  another controller at the same address, or the new one at an earlier address, and for a device that was removed before
+- **Update All** updates all your controllers, from the offer in WLED's interface and from the Firmware page
+- New firmware is made ready as soon as it is available, so that updating is quick
+- **Install Mode** replaces Laptop mode. It is an option when installing over USB, and turns itself off: once the device
+  is on your network, it is installed again without it
+- Buttons show when they are busy
+- The WiFi of your global options is filled in for new devices, and saved passwords show as stars
+- **Time** is now **Date and Time**, and **Controllers in the dropdown** is **Active Controllers**
+- Less empty space on the WiFi page
+
 ## 1.15.0
 
 - **Laptop mode**, a checkbox for each device: for a board that keeps restarting on a laptop with "Brownout detector
