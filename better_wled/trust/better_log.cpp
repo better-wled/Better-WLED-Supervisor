@@ -98,9 +98,11 @@ void betterLogStart() {
     case 'r': betterLog("Started again: it was restarted"); break;
     default: betterLog("Started: power on or reset button");
   }
+  betterCrashStart();
 }
 
 void betterLogLoop() {
+  betterCrashLoop();
   if (errorFlag) betterLogError(errorFlag);  // WLED forgets it once a page was told
   const bool now = WLED_CONNECTED;
   if (now == connected) return;

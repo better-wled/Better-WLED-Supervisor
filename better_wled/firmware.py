@@ -64,7 +64,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.29.0"
+BETTER_VERSION = "1.30.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -377,7 +377,9 @@ def override_ini(device: dict) -> str:
     lines = [f"[env:better_{board}]", f"extends = env:{board}", f"build_flags = ${{env:{board}.build_flags}}",
              *(f"  -D WLED_DISABLE_{feature}" for feature in without),
              # So that better_log.cpp sees what is printed. Each chip has its own names; the others do nothing.
-             *(f"  -Wl,--wrap={name}" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char"))]
+             *(f"  -Wl,--wrap={name}" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char")),
+             # And better_crash.cpp what happened when it crashed.
+             *(f"  -Wl,--wrap={name}" for name in ("esp_panic_handler", "panic_abort"))]
     if device["defines"]:
         lines += [f"  -D {define}" for define in device["defines"].split("\n")]
     lines.append(f"custom_usermods = {device['usermods']}".rstrip())  # only those that were chosen, not the board's own

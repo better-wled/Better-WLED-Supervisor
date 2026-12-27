@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.30.0
+
+- A controller now remembers its last crash until its power is cut, and shows it in the **Console** over WiFi. So you no
+  longer need a computer on its USB port to find out why it restarted
+
+This is new firmware, so update your controllers.
+
 ## 1.29.0
 
 - Two possible causes of a crash with **ESP-NOW Ring** when the WiFi is lost are fixed: the radio was stopped while messages

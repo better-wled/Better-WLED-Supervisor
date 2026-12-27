@@ -220,6 +220,8 @@ mark on red is an error that has no icon of its own. **Clear** hides it until th
 - WLED prints little itself. The app adds why the controller started, its WiFi and WLED's errors.
 - The controller keeps only its latest lines, and forgets them when it restarts. After that, the console still says why it
   restarted, but not what it printed just before. For that, use the **Serial console** over USB.
+- After a crash, a line that starts with **Last crash** says where in the firmware it happened, and how much memory was free.
+  Copy it into a bug report. It stays there after each restart, until the power is cut. It has no names or passwords.
 - Boards that use the chip's own USB for serial, such as some with an ESP32-C3 or S3, only show the lines that Better WLED adds.
 - The current of the LEDs is calculated by WLED from their colours. It is not measured.
 

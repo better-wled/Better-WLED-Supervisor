@@ -59,6 +59,8 @@ bool betterSafeWithPins();  // it ignores low voltage but uses its pins, for tes
 char betterLastReset();  // 'v': the voltage was too low, 'c': WLED crashed, 'r': it was restarted, '-': anything else
 void betterLogStart();
 void betterLogLoop();
+void betterCrashStart();
+void betterCrashLoop();
 void betterLog(const char* line);
 void betterLogSaw(const uint8_t* data, size_t size);  // on the serial port
 void betterLogError(uint8_t code);  // one of WLED's

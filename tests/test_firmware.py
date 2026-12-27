@@ -404,7 +404,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.29.0", "af7cf1df60a2edbe"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.30.0", "1ec0c511c86b5cc6"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 
@@ -618,7 +618,7 @@ class FirmwareTest(Base):
         for macro in ("BTNPIN", "RLYPIN", "IRPIN"):
             self.assertIn(f"#define {macro} -1\n", firmware.my_config())
         without = "".join(f"  -D WLED_DISABLE_{name}\n" for name in ("MQTT", "ALEXA", "HUESYNC", "ESPNOW")) + "".join(
-            f"  -Wl,--wrap={name}\n" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char"))
+            f"  -Wl,--wrap={name}\n" for name in ("uartWrite", "uartWriteBuf", "uart_write", "uart_write_char", "esp_panic_handler", "panic_abort"))
         self.assertEqual(firmware.override_ini(clean), (
             "[env:better_esp32dev]\nextends = env:esp32dev\n"
             f"build_flags = ${{env:esp32dev.build_flags}}\n{without}  -D WLED_DISABLE_ALEXA\n  -D A=4\n"
