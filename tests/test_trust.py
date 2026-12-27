@@ -25,7 +25,7 @@ def compile_device(tmp: pathlib.Path) -> pathlib.Path:
         shutil.copy(code / header, tmp)
     subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", tmp / "ecc.o"], check=True)
     subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}",
-                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", stubs / "main.cpp", tmp / "ecc.o",
+                    f"-I{tmp}", code / "better_trust.cpp", code / "better_sync.cpp", code / "better_settings.cpp", code / "better_laptop.cpp", code / "better_safe.cpp", stubs / "main.cpp", tmp / "ecc.o",
                     "-o", tmp / "device"], check=True)
     return tmp / "device"
 

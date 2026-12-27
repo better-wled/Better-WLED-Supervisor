@@ -6,6 +6,7 @@
 #include <sstream>
 #include "wled.h"
 #include "better_trust.h"
+#include "better_settings.h"
 
 int main() {
   AsyncWebServer server;
@@ -16,6 +17,11 @@ int main() {
     words >> what >> signature >> hex >> how;
     AsyncWebServerRequest request, other;
     if (what == "challenge") { server.handlers["/better/trust"](&request); std::cout << request.answer << std::endl; continue; }
+    if (what == "run") {  // for this many seconds
+      for (const unsigned long started = millis(); millis() - started < 1000ul * std::stoi(signature); delay(100)) betterSafeLoop();
+      std::cout << "ran" << std::endl;
+      continue;
+    }
     if (what == "boot") {
       const unsigned long started = millis();
       betterSync();

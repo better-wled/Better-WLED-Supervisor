@@ -29,6 +29,7 @@ log = logging.getLogger("better_wled")
 PORT = int(os.environ.get("SYNC_PORT", "8098"))
 SUPERVISOR = os.environ.get("SUPERVISOR_API", "http://supervisor")
 CHECK_EVERY = 15 * 60
+STARTING = 15  # seconds until a controller that asked for its configuration can say how it started
 SETTLE = 3  # seconds after a change; WLED writes its files a moment later
 MAX_FILES = 40
 # Stays on the controller, so that a wrong value from here can never cut it off.
@@ -76,6 +77,10 @@ def differs(now: object, wanted: object) -> bool:
 
 def outputs(settings: bytes) -> list:
     return ((loads(settings).get("hw") or {}).get("led") or {}).get("ins") or []
+
+
+# How a controller started if it uses no pins for now: on a computer, or because it kept restarting.
+WITHOUT_PINS = ("laptop", "voltage", "crash")
 
 
 class Store:
@@ -139,6 +144,7 @@ class Sync:
         # A controller has one challenge at a time, so only one of: updating, reading and confirming.
         self.lock = asyncio.Lock()
         self.restoring: set[str] = set()  # devices that still have the configuration from before a restore
+        self.looking: dict[str, asyncio.Task] = {}  # by MAC address
         self.asked: dict[str, float] = {}  # by device: when it last came for its configuration
         self.status: dict[str, dict] = {}  # by MAC address: what a controller said about its configuration
         self.port: int | None = PORT or 8098
@@ -195,6 +201,9 @@ class Sync:
         )
         self.asked[device_id] = time.time()
         self.firmware.came(device_id, mac, request.remote or "")
+        if task := self.looking.get(mac):
+            task.cancel()
+        self.looking[mac] = asyncio.create_task(self.look(mac))
         if not request.query.get("have"):  # new or erased, so it uses what is in its firmware
             self.firmware.data["unsent"].pop(device_id, None)
             self.firmware.unhide(mac)  # just installed, so it is wanted in the dropdown
@@ -202,6 +211,20 @@ class Sync:
                  "nothing saved yet" if not index
                  else "unchanged" if request.query.get("have") == index["revision"] else "sent")
         return web.Response(body=f"{signature}\n{text}".encode(), content_type="text/plain")
+
+    async def look(self, mac: str) -> None:
+        """How a controller started, so that the Firmware page can say it when something is wrong."""
+        await asyncio.sleep(STARTING)
+        for device in list(self.app["devices"].values()):
+            if device.mac == mac:
+                try:
+                    async with self.lock:
+                        answer = await self.firmware.ask_trust(device.host) or {}
+                    self.status[mac] = {"config": answer.get("config", ""), "home": answer.get("home", "")}
+                    if answer.get("config") in WITHOUT_PINS[1:]:
+                        log.warning("%s kept restarting (%s), so it runs without its GPIOs", device.name, answer["config"])
+                except Exception as err:  # noqa: BLE001 - the regular check asks again
+                    log.info("%s did not say how it started: %s", device.name, brief(err))
 
     async def show_file(self, request: web.Request) -> web.Response:
         device_id, digest = request.match_info["id"], request.match_info["digest"]
@@ -273,7 +296,7 @@ class Sync:
             answer = await self.firmware.ask_trust(host)
             mac = self.firmware.data["devices"][device_id]["mac"]
             self.status[mac] = {"config": (answer or {}).get("config", ""), "home": (answer or {}).get("home", "")}
-            if answer and answer.get("config") == "laptop":
+            if answer and answer.get("config") in WITHOUT_PINS:
                 return True  # it runs without its pins, so what is saved here stays
             index = self.store.index(device_id)
             if answer and index and not answer.get("revision") and (
@@ -299,6 +322,14 @@ class Sync:
                 await self.confirm(host, revision)
                 self.status[mac]["config"] = "home"
             return True
+
+    def without_pins(self, device_id: str) -> None:
+        """Take out the settings of a device that its board may crash on: LEDs, buttons and so on, and usermods."""
+        if index := self.store.index(device_id):
+            files = {name: self.store.file(device_id, about["sha"]) for name, about in index["files"].items()}
+            settings = {**loads(files["cfg.json"], exact=True), "hw": {"led": {"ins": []}}}
+            settings.pop("um", None)
+            self.store.save(device_id, index["mac"], {**files, "cfg.json": dumps(settings)})
 
     async def confirm(self, host: str, revision: str) -> None:
         """Tell the controller that what it has is what is saved here."""

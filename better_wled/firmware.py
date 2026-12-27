@@ -61,7 +61,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.15.0"
+BETTER_VERSION = "1.17.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -272,6 +272,8 @@ DEFAULTS = (
     # Laptop mode: decided before WLED does anything, then no pin can be claimed and nothing is saved, or
     # the settings would lose those pins.
     ("wled00/wled.cpp", r"(\n  Serial\.begin\(115200\);\n)(?:  betterLaptopStart\(\);\n)?", r"\1  betterLaptopStart();\n"),
+    # One that keeps restarting starts without its pins; this notes that it has been running well.
+    ("wled00/wled.cpp", r"(\nvoid WLED::loop\(\)\s*\{\n)(?:  betterSafeLoop\(\);\n)?", r"\1  betterSafeLoop();\n"),
     ("wled00/pin_manager.cpp", r'#include "pin_manager.h"\n(?:#include "better_settings.h"\n)?',
      '#include "pin_manager.h"\n#include "better_settings.h"\n'),
     ("wled00/pin_manager.cpp",
@@ -753,6 +755,22 @@ class Firmware:
             if not (problem := await self.integrate()):
                 break
         return f"Done. {device['name']} is online at {host} and in the dropdown" + (f". {problem}" if problem else " and Home Assistant.")
+
+    async def recover(self, device_id: str, reset: bool) -> None:
+        """Restart a controller that runs without its GPIOs, optionally with the settings for those removed."""
+        mac = self.data["devices"][device_id]["mac"]
+        controller = next((c for c in await self.controllers() if mac and c["mac"] == mac), None)
+        if not controller:
+            raise Invalid("The controller is not responding.")
+        if reset:
+            self.sync.without_pins(device_id)
+        try:
+            async with self.app["http"].post(f"http://{controller['host']}/json/state", json={"rb": True}) as response:
+                response.raise_for_status()
+        except NETWORK_ERRORS as err:
+            raise Invalid("The controller is not responding. Try again.") from err
+        self.sync.status.pop(mac, None)
+        self.sync.changed(controller["host"])
 
     async def powered(self, device_id: str) -> str:
         """After its first start on a computer: install the normal firmware over WiFi, on its own power supply.
@@ -2172,6 +2190,8 @@ async def change(request: web.Request) -> web.Response:
         elif action == "found" and device_id in devices:
             message = await firmware.found(device_id, body.get("mac"), str(body.get("host")))
             return web.json_response({"message": message})
+        elif action in ("restart", "reset_gpio") and device_id in devices:
+            await firmware.recover(device_id, reset=action == "reset_gpio")
         elif action == "powered" and device_id in devices:
             try:
                 waiting = await firmware.powered(device_id)

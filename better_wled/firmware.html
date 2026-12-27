@@ -389,9 +389,10 @@ function row(device, job) {
     : controller
     ? `Running WLED ${controller.version} with Better WLED ${controller.better || "from before 1.7.0"}.` + (device.update ? ` WLED ${state.version} is available.` : "") + (device.better_update ? ` Better WLED ${state.better} is available.` : "")
     : device.mac ? "Not connected." : "Not installed yet.";
-  const buttons = [];
+  const buttons = [], safe = controller?.ours && { voltage: "its voltage dropped too low. Check its power supply and wiring", crash: "it crashed with its GPIO settings" }[device.configuration.config];
   if (working) buttons.push(button("Cancel", "cancel"));
   else {
+    if (safe) buttons.push(button("Restart", "restart"), button("Reset GPIO settings", (event) => { if (confirm(`Remove the LED, button and usermod settings of ${device.name}? Your presets stay.`)) act(event.currentTarget, "reset_gpio", id); }));
     if (controller && !controller.ours) buttons.push(button("Install Better WLED", "update"));
     else if (device.update || device.better_update) {
       if (device.update) buttons.push(button(`Update WLED to ${state.version}`, "update"));
@@ -405,7 +406,8 @@ function row(device, job) {
   }
   const parts = [el("h3", { textContent: device.name }), el("p", { textContent: `${board}. ${status}` })];
   const { saved, config, home } = device.configuration;
-  if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));
+  if (safe) parts.push(el("p", { className: "warn", textContent: `It kept restarting because ${safe}. It now runs without its GPIOs, so the LEDs stay off. Restart tries again with the same settings.` }));
+  else if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));
   else if (saved) parts.push(el("p", { textContent: `Configuration saved ${new Date(saved * 1000).toLocaleString()}.` }));
   if (job) {
     const minutes = `${Math.floor(job.seconds / 60)}:${String(job.seconds % 60).padStart(2, "0")}`;

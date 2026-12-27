@@ -47,14 +47,14 @@ class SyncTest(test_firmware.Base):
         self.flash = self.tmp / "flash"
         self.flash.mkdir()
 
-    async def boot(self, port=None, flash=None, **env):
+    async def boot(self, port=None, flash=None, runs=0, **env):
         flash = flash or self.flash
         process = await asyncio.create_subprocess_exec(
             with_settings(self.program, [self.key], port or self.sync.listening), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "FILES": str(flash), **env})
-        out, _ = await process.communicate(b"boot\n")
+        out, _ = await process.communicate(b"boot\n" + (f"run {runs}\n".encode() if runs else b""))
         self.assertEqual(process.returncode, 0)
-        state, revision, took = out.decode().split()
+        state, revision, took = out.decode().split()[:3]
         self.assertFalse((flash / "better.tmp").exists())
         return state, revision, int(took)
 
@@ -304,9 +304,49 @@ class SyncTest(test_firmware.Base):
         await self.sync.check()
         self.assertNotEqual(self.sync.store.index("one")["revision"], revision)
 
+    async def test_safe_start(self):
+        self.put({"cfg.json": b'{"id": {"name": "Desk"}}'})
+        async def starts(*resets, **more):
+            return [(await self.boot(RESET=reset, **more))[0] for reset in resets]
+        self.assertEqual(await starts("-", "v", "v", "v"), ["home", "home", "home", "voltage"])
+        # One that restarts on purpose does not count, and turning it off and on starts over.
+        self.assertEqual(await starts("r", "-", "c", "c", "r", "c"), ["voltage", "home", "home", "home", "home", "crash"])
+        # Running for a while means that all is well, also without pins: the next start is normal.
+        self.assertEqual(await starts("c", runs=25), ["crash"])
+        self.assertEqual(await starts("c"), ["crash"])
+        self.assertEqual(await starts("c", runs=35), ["crash"])
+        self.assertFalse((self.flash / "better.bad").exists())
+        self.assertEqual(await starts("r", "c", "c"), ["home"] * 3)
+
+    async def test_says_soon_how_it_started(self):
+        self.ours(started="voltage")
+        await self.sync.app["firmware"].controllers()
+        with unittest.mock.patch.object(sync, "STARTING", 0):
+            async with self.client.session.get(f"http://127.0.0.1:{self.sync.listening}/sync/one", params={
+                "mac": "aabbccddeeff", "nonce": "0" * 32, "keys": trust.key_id(self.key.public_key())}) as response:
+                self.assertEqual(response.status, 200)
+            await self.sync.looking["aabbccddeeff"]
+        [device] = (await self.state())["devices"]
+        self.assertEqual(device["configuration"]["config"], "voltage")
+
+    async def test_reset_gpio(self):
+        settings = {"id": {"name": "Desk"}, "hw": {"led": {"ins": [{"pin": [16]}]}, "relay": {"pin": 12}}, "um": {"x": 1}}
+        self.put({"cfg.json": sync.dumps(settings), "presets.json": b"{}"})
+        self.ours(started="crash")
+        await self.post("reset_gpio/one")
+        index = self.sync.store.index("one")
+        saved = json.loads(self.sync.store.file("one", index["files"]["cfg.json"]["sha"]))
+        self.assertEqual((saved, set(index["files"])), ({"id": {"name": "Desk"}, "hw": {"led": {"ins": []}}}, {"cfg.json", "presets.json"}))
+        self.assertIn(b'{"rb": true}', [r[2] for r in self.wled.requests if r[0] == "POST /json/state"])
+
     async def test_laptop_mode_does_not_empty_what_is_saved(self):
+        for started in ("laptop", "voltage", "crash"):
+            with self.subTest(started):
+                await self.does_not_empty(started)
+
+    async def does_not_empty(self, started):
         revision = self.put({"cfg.json": sync.shared_settings(LEDS)})
-        self.ours(started="laptop")
+        self.ours(started=started)
         self.wled.revision = revision
         self.wled.config = {**self.wled.config, "hw": {"led": {"ins": []}}}
         requests = len(self.wled.requests)

@@ -350,8 +350,8 @@ size_t networks() { return multiWiFi.size(); }
 
 }  // namespace
 
-// In laptop mode, what WLED runs with has no pins, so the app must not save that.
-const char* betterSyncState() { return betterLaptop ? "laptop" : state; }
+// In laptop mode and after a safe start, what WLED runs with has no pins, so the app must not save that.
+const char* betterSyncState() { return *betterSafeReason() ? betterSafeReason() : betterLaptop ? "laptop" : state; }
 const char* betterSyncRevision() { return revision; }
 
 bool betterSyncAccept(const char* fresh) {
@@ -387,6 +387,7 @@ static void getOrWait() {
 }
 
 void betterSync() {
+  betterSafeStart();
   getOrWait();
   networkReady();
 }

@@ -183,6 +183,15 @@ WiFi while the installer is connected. Once it is on your network, unplug it, pl
 If the voltage drops very low, it can still crash; try a shorter cable or a hub with its own power supply. The ESP8266 does
 not check its voltage, so it does not have this.
 
+### A controller that keeps restarting
+
+If a controller fails to start three times in a row, it starts without its GPIOs: the LEDs stay off, but it is on your
+WiFi. The Firmware page says why:
+
+- **Its voltage dropped too low:** check the power supply and wiring, then choose **Restart**.
+- **It crashed with its GPIO settings:** choose **Reset GPIO settings**, then set up the LEDs again under **Config >
+  LED & Hardware**. This also removes button and usermod settings. Your presets stay.
+
 ### Locked controllers
 
 If the controller refuses the update, unlock it in its own **Config > Security & Updates** first.

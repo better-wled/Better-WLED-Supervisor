@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.17.0
+
+- A controller that keeps restarting stays on your WiFi. After three failed starts in a row, because its voltage dropped
+  or because it crashed with its settings, it starts without its GPIOs. The Firmware page then says why, with
+  **Restart** and **Reset GPIO settings**. It no longer has to be installed over USB again
+- This is a new Better WLED version for your controllers
+
 ## 1.16.1
 
 - Installed devices are now always added to Home Assistant's WLED integration, also if they were in the dropdown or in
