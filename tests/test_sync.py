@@ -328,6 +328,8 @@ class SyncTest(test_firmware.Base):
             await self.sync.looking["aabbccddeeff"]
         [device] = (await self.state())["devices"]
         self.assertEqual(device["configuration"]["config"], "voltage")
+        listed = await (await self.client.get("/devices")).json()
+        self.assertIn("voltage", [device["started"] for device in listed])  # for WLED's page
 
     async def test_reset_gpio(self):
         settings = {"id": {"name": "Desk"}, "hw": {"led": {"ins": [{"pin": [16]}]}, "relay": {"pin": 12}}, "um": {"x": 1}}

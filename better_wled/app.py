@@ -275,8 +275,10 @@ async def show_script(request: web.Request) -> web.Response:
 async def list_devices(request: web.Request) -> web.Response:
     await refresh_devices(request.app)
     devices = sorted(request.app["devices"].values(), key=lambda device: device.name.lower())
+    started = request.app["firmware"].sync.status  # how, such as without its GPIOs
     return web.json_response([
-        {"id": device.id, "name": device.name, "ours": device.ours} for device in devices if not device.hidden
+        {"id": device.id, "name": device.name, "ours": device.ours, "started": started.get(device.mac, {}).get("config", "")}
+        for device in devices if not device.hidden
     ])
 
 

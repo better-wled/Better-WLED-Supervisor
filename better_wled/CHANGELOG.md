@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.19.1
+
+- **Error 8: Effect RAM depleted!** no longer appears when a controller has no LEDs to control. WLED reports that as full
+  memory. The message now says why the LEDs are off, such as Install Mode, low voltage or no LEDs set up. Your
+  controllers do not need an update
+
 ## 1.19.0
 
 - A controller that starts without its GPIOs, after three failed starts in a row, now also ignores low voltage. Before,

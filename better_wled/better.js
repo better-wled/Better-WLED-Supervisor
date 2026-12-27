@@ -47,10 +47,12 @@
   const face = make("button", { type: "button", tabIndex: -1, ariaHidden: "true" }, make("i", { className: "icons", innerHTML: ICON }), label);
   const picker = make("div", { className: "better-pick" }, face, select);
 
+  let started; // how the selected controller did
   async function list() {
     let devices;
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
     if (document.activeElement === select && select.options.length) return; // do not change an open list
+    started = devices.find((device) => device.id === id)?.started;
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
     select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
@@ -89,6 +91,20 @@
       if (ours) wrap.append(banner); else banner.remove();
       const versions = { "WLED version": [info.ver], "Better WLED version": [info.better || "Before 1.7.0"] };
       return original(ours ? { ...info, ver: `${info.ver}-better`, cn: `Better ${info.cn || "WLED"}`, u: { ...versions, ...info.u } } : info);
+    };
+  }
+
+  /* Without any LED output, WLED says that its memory is full (error 8). Say what it is instead. */
+  function explain() {
+    const original = window.showToast;
+    const why = {
+      laptop: "The LEDs are off: this controller started in Install Mode. Unplug it and plug it into its power supply.",
+      voltage: "The LEDs are off: the voltage dropped too low when it started. The Firmware page says what to do.",
+      crash: "The LEDs are off: it crashed with its GPIO settings. The Firmware page says what to do.",
+    };
+    if (original) window.showToast = (text, ...more) => {
+      const none = /^Error 8:/.test(text) && typeof lastinfo === "object" && lastinfo.leds?.count === 0;
+      return none ? original(why[started] || "No LEDs are set up. Add them under Config > LED & Hardware.") : original(text, ...more);
     };
   }
 
@@ -223,6 +239,7 @@
       arrange(toolbar);
       window.size?.();
       brand();
+      explain();
       ask();
     }
     list();
