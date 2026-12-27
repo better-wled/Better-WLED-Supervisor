@@ -363,6 +363,27 @@
     );
   }
 
+  /* The first time a controller with Better WLED is opened. */
+  function greet(info) {
+    const done = (then) => async () => {
+      overlay.remove();
+      shown = false;
+      await api(`greeted/${info.device}`, {}).catch(() => {});
+      then?.();
+    };
+    const settings = (page) => done(() => { location.href = `${root}/d/${encodeURIComponent(id)}/settings/${page}`; });
+    const overlay = dialog("Better WLED is installed",
+      text(!info.leds ? `${info.name} is connected. No LEDs are set up yet, so it does not use any pins. Choose the pin, type and number of your LEDs next.`
+        : info.template ? `${info.name} is connected, and the pins of the ${info.template} are filled in. Check the type and number of your LEDs next.`
+        : `${info.name} is connected, and its LEDs are set up.`),
+      ...(info.usermods.length ? [text(`Installed usermods: ${info.usermods.join(", ")}. Set them up under Config > Usermods.`)] : []),
+      text("Your settings and presets are kept in Home Assistant, so they come back after a reset or a new board."),
+      make("div", { className: "better-buttons" },
+        button(info.leds ? "Check LED settings" : "Set up LEDs", settings("leds")),
+        ...(info.usermods.length ? [button("Set up usermods", settings("um"))] : []),
+        button(info.leds ? "Done" : "Not now", done())));
+  }
+
   async function progress(info, key, message) {
     const step = make("p", { role: "status", className: "better-spin", textContent: "Starting…" });
     const close = button("Continue in the background", () => { open = false; overlay.remove(); });
@@ -403,7 +424,7 @@
       return;
     }
     shown = true;
-    offer(info);
+    if (info.kind === "welcome") greet(info); else offer(info);
   }
 
   document.addEventListener("DOMContentLoaded", () => {

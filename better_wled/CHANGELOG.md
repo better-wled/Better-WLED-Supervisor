@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.24.0
+
+- The first time you open a controller after Better WLED was installed on it, a prompt helps you to set up its LEDs and
+  usermods. Controllers you already have do not show it, and do not need an update
+
 ## 1.23.0
 
 - A welcome the first time the app is opened: enter your WiFi, then install Better WLED on the controllers it found or

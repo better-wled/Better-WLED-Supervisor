@@ -267,7 +267,18 @@ class FirmwareTest(Base):
         job = await self.finished(one)
         self.assertEqual((job["state"], job["step"]), ("done", f"Done. Running WLED 16.1.0 with Better WLED {firmware.BETTER_VERSION}"))
         self.assertEqual(self.wled.info["repo"], "better-wled/Better-WLED")
+        welcome = await self.offer()  # the first time it is opened
+        self.assertEqual((welcome["kind"], welcome["device"], welcome["leds"], welcome["usermods"]), ("welcome", one, True, []))
+        self.assertIn("up to date", (await self.offer("?asked"))["reason"])
+        status = self.client.app["firmware"].sync.status
+        with unittest.mock.patch.dict(status, {mac: {"config": "laptop"}}):
+            self.assertEqual(await self.offer(), {})  # still in Install Mode
+        await self.post(f"greeted/{one}")
         self.assertEqual(await self.offer(), {})
+        old = json.loads(self.client.app["firmware"].file.read_text())
+        del old["greeted"]
+        self.client.app["firmware"].file.write_text(json.dumps(old))
+        self.assertEqual(firmware.Firmware(self.client.app, None).data["greeted"], [one])  # not for those from before
         self.latest = "v16.2.0"
         await self.post("check")
         self.assertEqual((await self.offer())["kind"], "update")
@@ -340,6 +351,7 @@ class FirmwareTest(Base):
         one = await self.add_existing()
         self.trust_known(self.client.app["firmware"])
         self.assertEqual((await self.install(one))["state"], "done")
+        await self.post(f"greeted/{one}")
         async def versions():
             [found] = (await self.state())["devices"]
             return (found["controller"]["version"], found["controller"]["better"], found["update"], found["better_update"])

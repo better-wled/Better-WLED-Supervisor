@@ -20,6 +20,8 @@ network and at which IP address, from DHCP or fixed. The app then adds it, so th
 dropdown and in Home Assistant's WLED integration. Without a copied configuration, set up its LEDs under
 **Config > LED & Hardware**. Until then, it uses no pins at all.
 
+The first time you open the new controller, a prompt takes you to its LED settings, and to those of its usermods.
+
 ### Board templates
 
 A **Board Template** fills in the LED, button, relay and IR pins of a ready-made board, with the brightness limit of its own

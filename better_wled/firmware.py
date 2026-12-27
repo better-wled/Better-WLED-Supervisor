@@ -479,11 +479,13 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
-                     "welcomed": False, "usermods_chosen": False, "wanted": {},
+                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [],
                      "added": [], "hidden": [], "cleared": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data["welcomed"] = True  # from before there was a welcome
-            self.data.update(json.loads(self.file.read_text()))
+            self.data.update(saved := json.loads(self.file.read_text()))
+            if "greeted" not in saved:  # the same for controllers
+                self.data["greeted"] = list(self.data["devices"])
         # The first key is in use. Earlier ones still work for controllers that do not know it yet.
         if not self.data["keys"]:
             self.data["keys"] = [trust.create()]
@@ -2021,6 +2023,8 @@ class Firmware:
                               "internet connection and try again."} if asked else {}
         if any(j.device == key and j.state in ("waiting", "running") and not j.auto for j in self.jobs):
             return {"reason": "Better WLED is already working on this controller. See the Firmware page."} if asked else {}
+        if not asked and (new := self.greeting(key, info)):
+            return new
         older = version_key(version) < version_key(tag)
         better = str(info.get("better", ""))
         better_older = version_key(better) < version_key(BETTER_VERSION)
@@ -2052,6 +2056,19 @@ class Firmware:
             "kind": kind, "better_now": better, "better": BETTER_VERSION, "better_update": better_older, "mac": mac, "name": device.name, "version": version,
             "latest": tag.removeprefix("v"), "ssid": ssid, "wifi_needed": wifi_needed,
             "board": known["board"] if known else self.board_for(str(info.get("release", ""))),
+        }
+
+    def greeting(self, key: str, info: dict) -> dict:
+        """For the first time a controller with Better WLED is opened: what to do next."""
+        device = self.data["devices"].get(key)
+        if not device or key in self.data["greeted"] or str(info.get("repo", "")).lower() != OWN_BUILD:
+            return {}
+        if self.sync.status.get(device["mac"], {}).get("config") in sync.WITHOUT_PINS:
+            return {}  # Install Mode, or something is wrong first
+        return {
+            "kind": "welcome", "device": key, "name": device["name"], "leds": bool(info["leds"]["count"]),
+            "template": layouts.LAYOUTS[device["layout"]]["name"] if device["layout"] else "",
+            "usermods": [usermods.USERMODS.get(name, (name,))[0] for name in device["usermods"].split()],
         }
 
     @staticmethod
@@ -2422,10 +2439,13 @@ async def change(request: web.Request) -> web.Response:
                 j for j in firmware.jobs if j.device != device_id or j is firmware_running(firmware)
             ]
             del devices[device_id]
+            firmware.data["greeted"] = [other for other in firmware.data["greeted"] if other != device_id]
             firmware.data["wanted"].pop(device_id, None)
             firmware.data["unsent"].pop(device_id, None)
             firmware.sync.store.delete(device_id)
             shutil.rmtree(firmware.cache / "images" / device_id, ignore_errors=True)
+        elif action == "greeted" and device_id:
+            firmware.data["greeted"] = sorted({*firmware.data["greeted"], device_id})
         elif action in ("build", "update") and device_id:
             if action == "update":
                 await firmware.unlock_for(devices[device_id]["mac"], body.get("pin"))
