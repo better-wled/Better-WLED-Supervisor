@@ -241,6 +241,7 @@ def clean_device(data: dict, old: dict) -> dict:
         "power": clean_power(data.get("power")),
         "espnow": data.get("espnow") is True,
         "keep_gpio": data.get("keep_gpio") is True,
+        "ring": old.get("ring", True),
         "wifi": clean_wifi(data.get("wifi") or {}, old.get("wifi", {})),
         "mac": mac if re.fullmatch(r"[0-9a-f]{12}", str(mac)) else "",
     }
@@ -483,7 +484,7 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
-                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [], "labels": [], "ring": {"on": False, "key": secrets.token_hex(32)},
+                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [], "labels": [], "advanced": False, "ring": {"on": False, "key": secrets.token_hex(32)},
                      "added": [], "hidden": [], "cleared": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data["welcomed"] = True  # from before there was a welcome
@@ -1082,7 +1083,7 @@ class Firmware:
         if (wanted := body.get("ring", self.ring.on) is True) != self.ring.on:
             clean_wifi(body, old)  # nothing changes if that is refused
             self.data["ring"]["on"] = wanted
-            self.mark("ring", lambda device: not device.get("espnow"))
+            self.mark("ring", ring.wants)
         dns = clean_network({"ip": "10.0.0.2", "gateway": "10.0.0.1", "dns": body.get("dns")})["dns"]
         defaults = {"power": clean_power(body.get("power")), "dns": dns if body.get("dns") else ""}
         self.data["wifi"], self.data["defaults"] = clean_wifi(body, old), defaults
@@ -2507,6 +2508,8 @@ async def change(request: web.Request) -> web.Response:
                 raise Invalid("Unexpected request.")
             look_file("look.json").parent.mkdir(exist_ok=True)
             look_file("look.json").write_text(look)
+            if "advanced" in body:
+                firmware.data["advanced"] = body["advanced"] is True
             if "simple" in body:
                 firmware.data["common"]["simple"] = body["simple"] is True
                 await firmware.share()
@@ -2524,6 +2527,9 @@ async def change(request: web.Request) -> web.Response:
             if taken and not old:
                 old = {"wifi": taken["wifi"], "ap_password": taken["hotspot"]}
             device = clean_device(body, old)
+            joins = body.get("ring") is True and not device["espnow"]
+            if "ring" in body and not device["espnow"] and (joins or firmware.ring.on):
+                device["ring"] = joins  # while it is off for all, not ticked does not mean never
             common = firmware.data["wifi"]
             if device["wifi"]["ssid"] == common["ssid"] and device["wifi"]["password"] in ("", common["password"]):
                 device["wifi"] = {"ssid": "", "password": ""}
@@ -2563,6 +2569,11 @@ async def change(request: web.Request) -> web.Response:
             if device["mac"] and old.get("name", device["name"]) != device["name"]:  # the dropdown follows
                 firmware.rename(device["name"], device["mac"], "")
             devices[device_id] = device
+            if joins and not firmware.ring.on:
+                firmware.data["ring"]["on"] = True
+                firmware.mark("ring", lambda other: other is not device and ring.wants(other))
+            if old.get("mac") and ring.wants(old) != ring.wants(device) and firmware.ring.on and not wanted and body.get("usb") is not True:
+                firmware.mark("ring", lambda other: other is device)
             if wanted:
                 if earlier := firmware.data["wanted"].get(device_id):  # the last try failed
                     wanted = {"pins": wanted["pins"] or earlier["pins"], "old": earlier["old"]}
@@ -2638,11 +2649,22 @@ LOOK_JS = """(() => {
 })();"""
 
 
+# WLED turns its PC Mode, here called Advanced Mode, on at its start if this says so.
+ALWAYS_ADVANCED_JS = """
+(() => {
+  window.betterAdvanced = true;
+  localStorage.setItem("pcm", "true");
+  document.head.append(Object.assign(document.createElement("style"), { textContent: "#buttonPcm { display: none !important; }" }));
+})();"""
+
+
 async def get_look(request: web.Request) -> web.Response:
     """Runs before WLED's interface, which reads its look from the browser's storage. The one kept here wins."""
     script = ""
     if (file := look_file("look.json")).exists():
         script = LOOK_JS % json.dumps(file.read_text()).replace("<", "\\u003c")
+    if request.app["firmware"].data["advanced"]:
+        script += ALWAYS_ADVANCED_JS
     return web.Response(text=script, content_type="application/javascript", headers={"Cache-Control": "no-cache"})
 
 

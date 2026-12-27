@@ -141,6 +141,13 @@
 
     ui() {
       hideField("DS");
+      const simple = field("SU"), always = make("input", { type: "checkbox", checked: Boolean(window.betterAdvanced) });
+      // WLED has either the one or the other.
+      if (simple) {
+        simple.addEventListener("change", () => { if (simple.checked) always.checked = false; });
+        always.addEventListener("change", () => { if (always.checked) simple.checked = false; });
+        (simple.nextElementSibling?.nodeName === "BR" ? simple.nextElementSibling : simple).after(make("label", {}, "Always Advanced Mode: ", always), make("br"));
+      }
       const parts = document.querySelectorAll("form > .sec");
       const about = parts[1]?.querySelector("i");
       if (about) about.textContent = "These settings are kept in Home Assistant. They apply to all controllers with Better WLED, in every browser.";
@@ -148,7 +155,7 @@
         window.SetLS();
         hide(document.getElementById("lssuc"));
         try {
-          await send("firmware/ui", { look: localStorage.getItem("wledUiCfg"), simple: field("SU")?.checked === true });
+          await send("firmware/ui", { look: localStorage.getItem("wledUiCfg"), simple: simple?.checked === true, advanced: always.checked });
           say("Saved for all controllers.");
         } catch (error) { say(error.message, true); }
       };

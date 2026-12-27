@@ -36,6 +36,11 @@ class Refused(Exception):
     """The controller does not want this firmware."""
 
 
+def wants(device: dict) -> bool:
+    """Whether a device takes part while the ring is on."""
+    return device.get("ring", True) and not device.get("espnow")
+
+
 def group(master: str) -> bytes:
     return hmac.digest(bytes.fromhex(master), b"group", "sha256")[:4]
 
@@ -74,7 +79,7 @@ class Ring:
 
     def settings(self, device_id: str, device: dict) -> tuple[bytes, bytes]:
         """What goes into the firmware of a device."""
-        if not self.on or device.get("espnow"):  # WLED's own ESP-NOW cannot be used at the same time
+        if not self.on or not wants(device):  # WLED's own ESP-NOW cannot be used at the same time
             return b"", b""
         master = self.firmware.data["ring"]["key"]
         return group(master), key(master, device_id)
@@ -83,7 +88,7 @@ class Ring:
 
     def members(self) -> dict[str, str]:
         """The devices of this app, by MAC address."""
-        return {d["mac"]: i for i, d in self.firmware.data["devices"].items() if d["mac"] and not d.get("espnow")}
+        return {d["mac"]: i for i, d in self.firmware.data["devices"].items() if d["mac"] and wants(d)}
 
     async def watch(self) -> None:
         while True:

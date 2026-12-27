@@ -115,6 +115,15 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(response.headers["Location"].endswith(f"{self.desk}/settings"))
         self.assertIn("Better WLED", await self.text("/settings.js"))
 
+    async def test_always_advanced_mode(self):
+        self.assertNotIn("betterAdvanced", await self.text("/firmware/look.js"))
+        for wanted in (True, False):
+            response = await self.client.post("/firmware/ui", json={"look": "{}", "advanced": wanted})
+            self.assertEqual(response.status, 200)
+            self.assertEqual("betterAdvanced" in await self.text("/firmware/look.js"), wanted)
+            await self.client.post("/firmware/ui", json={"look": "{}"})  # WLED's interface saves its look by itself
+            self.assertEqual("betterAdvanced" in await self.text("/firmware/look.js"), wanted)
+
     async def test_api_hides_home_assistant(self):
         response = await self.client.post(
             f"{self.desk}/json/state", json={"bri": 42},

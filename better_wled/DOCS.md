@@ -102,6 +102,9 @@ Under **Config**, these controllers have fewer settings, because Home Assistant 
 
 Controllers with the regular WLED show all of WLED's own settings.
 
+**Always Advanced Mode** under **User Interface** keeps Advanced Mode on and hides its button. Phones and other narrow screens
+do not have that mode in WLED. It cannot be combined with the simplified UI.
+
 ## Where the configuration is kept
 
 Home Assistant keeps the configuration of every controller with firmware from this app: LEDs, pins,
@@ -235,7 +238,8 @@ settings, so untick it when you are done. After a crash, the GPIOs are always of
 
 ### ESP-NOW Ring: controllers with weak WiFi
 
-Tick **ESP-NOW Ring** under **Global options**, save, then choose **Reflash all**. From then on, your controllers look for
+Tick **ESP-NOW Ring** under **Global options**, save, then choose **Reflash all**. You can also tick it when you set up a new
+device, or untick it there to leave that one out. From then on, your controllers look for
 each other by ESP-NOW, a direct radio link between them that does not use your router. If one does not answer over the WiFi,
 the app sends your commands through another one that hears it, across up to three others in between. WiFi stays on, and the
 controller keeps trying to connect to it. The status next to **Info** then says **Ring**, and the Firmware page shows through

@@ -470,6 +470,30 @@ class RingTest(unittest.IsolatedAsyncioTestCase):
         async with client.post(f"/firmware/route/{desk.id}", json={"ring": False}) as response:
             self.assertEqual(response.status, 200)
         self.assertEqual((await button())["uses"], False)
+        # Leaving one out, and turning it on for all while setting up another.
+        async def save(device, mac="", **more):
+            fields = {"name": "Lamp", "board": "esp32dev", "mac": mac, **more}
+            async with client.post(f"/firmware/save{device and '/' + device}", json=fields) as response:
+                self.assertEqual(response.status, 200, await response.text())
+                return (await response.json())["id"]
+        everything, app.data["devices"] = app.data["devices"], json.loads(json.dumps(app.data["devices"]))
+        app.data["unsent"].clear()
+        lamp = await save("", ring=False)
+        self.assertFalse(ring.wants(app.data["devices"][lamp]))
+        self.assertEqual(self.ring.settings(lamp, app.data["devices"][lamp]), (b"", b""))
+        await save(lamp, ring=True)
+        self.assertTrue(any(self.ring.settings(lamp, app.data["devices"][lamp])))
+        self.assertEqual(app.data["unsent"], {})
+        app.data["ring"]["on"] = False
+        await save(lamp, ring=False)  # it is off for all, so this says nothing about this one
+        self.assertEqual((self.ring.on, app.data["devices"][lamp]["ring"]), (False, True))
+        await save(lamp, ring=True, espnow=True)
+        self.assertFalse(self.ring.on)
+        await save(lamp, ring=True)
+        self.assertTrue(self.ring.on)
+        self.assertEqual({i: d["kinds"] for i, d in app.data["unsent"].items()}, {A: ["ring"], B: ["ring"]})
+        app.data["unsent"].clear()
+        app.data["devices"] = everything
         # An update of one without WiFi, from the Firmware page to the end.
         await self.nodes[B].lose_wifi()
         self.ring.lose(B)

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.28.0
+
+- **ESP-NOW Ring** is now a checkbox in **New Device** and **Edit**. Ticking it there turns it on for all controllers if it
+  was off; with it on, you can leave a single device out
+- **Always Advanced Mode** under **Config > User Interface**: Advanced Mode is always on, and its button is gone from the top
+  bar. Like the rest of that page, it applies to all controllers with Better WLED
+
+The firmware is still version 1.27.0, so nothing needs an update.
+
 ## 1.27.0
 
 - New button next to **Info**: control a controller over **WiFi** or by **ESP**-NOW. It is there while **ESP-NOW Ring** is on

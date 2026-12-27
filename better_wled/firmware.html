@@ -138,6 +138,7 @@
 		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
 		<i id="ssid-hint"></i><br>
 		<label>WiFi power: <select name="power"></select></label><br>
+		<label>ESP-NOW Ring: <input type="checkbox" name="ring"></label><br>
 		<i id="ring-hint"></i>
 	</div>
 	<div class="sec">
@@ -170,7 +171,7 @@
 		<h3>Build options</h3>
 		<i>Without these, ready-made firmware is installed within minutes. With any of them, this Home Assistant builds the firmware itself, which can take half an hour.</i><br>
 		<label>ESP-NOW Wireless: <input type="checkbox" name="espnow"></label><br>
-		<i>Not the ESP-NOW Ring: WLED's own feature for WiZ remotes and syncing without WiFi. It turns the ring off for this device. Usually not needed.</i><br>
+		<i>Not the ESP-NOW Ring: WLED's own feature for WiZ remotes and syncing without WiFi. The ring does not work together with it. Usually not needed.</i><br>
 		<label>Build options:<br><textarea name="defines" rows="4" ></textarea></label><br>
 		<i>One per line: NAME or NAME=VALUE.</i>
 	</details>
@@ -599,6 +600,7 @@ function openEdit(device, fields = device || {}, now = {}) {
   const common = state.defaults.power;
   powers(edit.power, common ? `Global (${common / 4} dBm)` : "WLED's default (19.5 dBm)", fields.power);
   edit.espnow.checked = Boolean(fields.espnow);
+  edit.ring.checked = state.ring && device?.ring !== false;
   edit.espnow.onchange();
   edit.keep_gpio.checked = Boolean(device?.keep_gpio);
   $("advanced").open = Boolean(device?.keep_gpio || fields.espnow || fields.defines);
@@ -613,9 +615,12 @@ function openEdit(device, fields = device || {}, now = {}) {
   show("edit");
   edit.name.focus();
 }
-/* The ring is one option for all devices. */
+/* The ring needs at least two devices, so ticking it here also turns it on for the others. */
 edit.espnow.onchange = () => {
-  $("ring-hint").textContent = !state.ring ? "ESP-NOW Ring: off. Turn it on for all devices under Global options." : edit.espnow.checked ? "ESP-NOW Ring: off for this device, because ESP-NOW Wireless is on under Advanced." : "ESP-NOW Ring: on, from your global options.";
+  edit.ring.disabled = edit.espnow.checked;
+  if (edit.espnow.checked) edit.ring.checked = false;
+  $("ring-hint").textContent = edit.espnow.checked ? "Not together with ESP-NOW Wireless, which is on under Advanced."
+    : `If its WiFi is weak, another controller passes on your commands.${state.ring ? "" : " This turns it on for all your controllers. The others need new firmware for it: choose Reflash all afterwards."}`;
 };
 edit.board.onchange = () => {
   if (edit.layout.value && layoutOf(edit.layout.value).board !== edit.board.value) edit.layout.value = "";
@@ -755,6 +760,7 @@ async function submit(pin, pins) {
     body.pins = !$("template-part").hidden && layout.id !== (now.convert ? now.detected : editing?.layout) && (!has || (pins ??= confirm(`Replace its LED, button and relay settings with those of the ${layout.name}? Cancel keeps the ones it has.`)));
   }
   body.espnow = edit.espnow.checked;
+  body.ring = edit.ring.checked;
   body.keep_gpio = edit.keep_gpio.checked && !$("keep-gpio").hidden;
   const installMode = edit.install_mode.checked && !$("install-mode").hidden;
   body.clear_ap_password = edit.clear_ap_password.checked;
