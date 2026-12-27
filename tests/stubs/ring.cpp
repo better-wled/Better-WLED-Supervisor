@@ -1,5 +1,5 @@
 // A controller of the ring, for tests. Lines on stdin: "wifi <channel>" or "wifi 0", "ask <to> <id> <hex>",
-// "answer <id>", "list", "about". Each prints one line.
+// "answer <id>", "list", "about", "restart" (the WiFi, while a frame is on its way). Each prints one line.
 #include <fcntl.h>
 #include <iostream>
 #include <poll.h>
@@ -60,6 +60,12 @@ int main(int, char** arguments) {
         for (size_t i = 0; i < size; i++) { char hex[3]; snprintf(hex, 3, "%02x", data[i]); std::cout << hex; }
         std::cout << std::endl;
         free(data);
+      } else if (what == "restart") {
+        sayHello(HOPS, 0);
+        const bool busy = sendNext() && radioBusy();
+        betterRingStop();
+        betterRingStart();
+        std::cout << (busy ? "ok" : "nothing was sent") << std::endl;
       } else if (what == "list") std::cout << betterRingList() << std::endl;
       else std::cout << obeyed << " " << (int)tuned << " " << (int)mode << " " << lights << std::endl;
     }

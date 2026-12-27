@@ -28,8 +28,11 @@ bool radioStart() {
   memcpy(hello + 1, ring->mac, 6);
   return send(air, hello, 7, 0) > 0;
 }
-void radioStop() {}
+unsigned long lastSent = 0;
+bool radioBusy() { return lastSent && millis() - lastSent < 15; }
+void radioStop() { if (radioBusy()) { fprintf(stderr, "radio stopped while sending\n"); abort(); } }
 bool radioSend(const Frame& frame, size_t size) {
+  lastSent = millis();
   uint8_t packet[251] = {tuned};
   memcpy(packet + 1, &frame, size);
   return send(air, packet, size + 1, 0) > 0;
@@ -40,6 +43,7 @@ bool associated() { return false; }
 void pauseWifi() { paused = true; }
 void resumeWifi() { paused = false; }
 void letReconnect() { paused = false; }
+void leaveReconnecting() { paused = false; }
 bool hotspotInUse() { return false; }
 bool hotspot() { return false; }
 bool wantsWifi() { return true; }

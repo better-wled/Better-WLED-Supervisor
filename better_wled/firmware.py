@@ -64,7 +64,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.27.0"
+BETTER_VERSION = "1.29.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3

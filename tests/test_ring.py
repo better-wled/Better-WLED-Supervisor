@@ -373,6 +373,16 @@ class RingTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(1)
         self.assertEqual((await self.nodes[A].near(), await self.nodes[C].near()), ({B: 0}, {}))
 
+    async def test_wifi_is_restarted_while_sending(self):
+        """The stub aborts if the radio is stopped before the frame is out."""
+        await self.add(A, B)
+        self.air.between((A, B))
+        for _ in range(5):
+            self.assertEqual(await self.nodes[A].say("restart"), "ok")
+        async def heard():
+            return A in await self.nodes[B].near()
+        await self.until(heard)
+
     async def test_back_on_the_wifi(self):
         await self.add(A, B)
         self.air.between((A, B))

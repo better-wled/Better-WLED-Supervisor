@@ -56,6 +56,7 @@ constexpr unsigned long AGAIN = 400;            // until a command is repeated
 constexpr unsigned long BUSY = 60000;           // at most this long without trying the WiFi, while it is being controlled
 constexpr unsigned long ON_CHANNEL = 250;       // while looking for the others
 constexpr uint8_t CHANNELS = 13;
+constexpr unsigned long LEAVING = 100;          // at most this long until the last frames are out, before the radio stops
 
 struct __attribute__((packed)) Frame {
   char mark[2];       // "BR"
@@ -220,6 +221,12 @@ const uint8_t EVERYONE[6] = {255, 255, 255, 255, 255, 255};
 
 bool hasWifi() { return WLED_CONNECTED; }
 
+// Frames the driver still has. It tells when each has been sent.
+volatile uint8_t leaving = 0;
+bool radioBusy() { return leaving; }
+void left() { LOCK; if (leaving) leaving = leaving - 1; UNLOCK; }
+void leaves() { LOCK; if (leaving < 255) leaving = leaving + 1; UNLOCK; }
+
 #ifdef ESP8266
 void received(uint8_t* mac, uint8_t* data, uint8_t size) {
   // As in QuickEspNow: the signal strength, plus 100, is in the header that the SDK received this frame with.
@@ -228,13 +235,18 @@ void received(uint8_t* mac, uint8_t* data, uint8_t size) {
 bool radioStart() {
   wifi_set_sleep_type(NONE_SLEEP_T);
   if (esp_now_init()) return false;
+  leaving = 0;
   esp_now_set_self_role(ESP_NOW_ROLE_COMBO);
+  esp_now_register_send_cb([](uint8_t*, uint8_t) { left(); });
   esp_now_register_recv_cb(received);
   return !esp_now_add_peer(const_cast<uint8_t*>(EVERYONE), ESP_NOW_ROLE_COMBO, 0, nullptr, 0);
 }
-void radioStop() { esp_now_unregister_recv_cb(); esp_now_deinit(); }
+void radioStop() { esp_now_unregister_recv_cb(); esp_now_unregister_send_cb(); esp_now_deinit(); }
 bool radioSend(const Frame& frame, size_t size) {
-  return !esp_now_send(const_cast<uint8_t*>(EVERYONE), reinterpret_cast<uint8_t*>(const_cast<Frame*>(&frame)), size);
+  leaves();
+  if (!esp_now_send(const_cast<uint8_t*>(EVERYONE), reinterpret_cast<uint8_t*>(const_cast<Frame*>(&frame)), size)) return true;
+  left();
+  return false;
 }
 uint8_t radioChannel() { return wifi_get_channel(); }
 void setRadioChannel(uint8_t to) { wifi_set_channel(to); }
@@ -242,6 +254,7 @@ bool associated() { return wifi_station_get_connect_status() == STATION_GOT_IP; 
 void pauseWifi() { wifi_station_set_reconnect_policy(false); wifi_station_disconnect(); }
 void resumeWifi() { wifi_station_set_reconnect_policy(true); wifi_station_connect(); }
 void letReconnect() { wifi_station_set_reconnect_policy(true); }
+void leaveReconnecting() {}
 #else
 #if ESP_IDF_VERSION_MAJOR >= 5
 void received(const esp_now_recv_info_t* from, const uint8_t* data, int size) { arrived(data, size, from->rx_ctrl->rssi); }
@@ -256,16 +269,21 @@ void received(const uint8_t* mac, const uint8_t* data, int size) {
 bool radioStart() {
   WiFi.setSleep(false);  // asleep, it would miss most frames
   if (esp_now_init() != ESP_OK) return false;
+  leaving = 0;
   esp_now_register_recv_cb(received);
+  esp_now_register_send_cb([](const uint8_t*, esp_now_send_status_t) { left(); });
   esp_now_peer_info_t everyone = {};
   memcpy(everyone.peer_addr, EVERYONE, 6);
   everyone.channel = 0;  // whichever the radio is on
   everyone.ifidx = WIFI_IF_STA;
   return esp_now_add_peer(&everyone) == ESP_OK;
 }
-void radioStop() { esp_now_unregister_recv_cb(); esp_now_deinit(); }
+void radioStop() { esp_now_unregister_recv_cb(); esp_now_unregister_send_cb(); esp_now_deinit(); }
 bool radioSend(const Frame& frame, size_t size) {
-  return esp_now_send(EVERYONE, reinterpret_cast<const uint8_t*>(&frame), size) == ESP_OK;
+  leaves();
+  if (esp_now_send(EVERYONE, reinterpret_cast<const uint8_t*>(&frame), size) == ESP_OK) return true;
+  left();
+  return false;
 }
 uint8_t radioChannel() {
   uint8_t primary = 0;
@@ -278,6 +296,9 @@ bool associated() { wifi_ap_record_t about; return esp_wifi_sta_get_ap_info(&abo
 void pauseWifi() { WiFi.setAutoReconnect(false); esp_wifi_disconnect(); }
 void resumeWifi() { WiFi.setAutoReconnect(true); esp_wifi_connect(); }
 void letReconnect() { WiFi.setAutoReconnect(true); }
+// When the WiFi is lost, Arduino connects again in a task of its own, while WLED takes the whole driver down and starts
+// it anew. Both at once can crash, so once there is a connection that is left to WLED.
+void leaveReconnecting() { if (WiFi.getAutoReconnect()) WiFi.setAutoReconnect(false); }
 #endif
 
 bool hotspotInUse() {
@@ -567,7 +588,8 @@ void handle(const Slot& slot) {
 void stayInTouch() {
   if (hasWifi()) {
     channel = radioChannel();
-    if (mode != TRYING) { mode = TRYING; letReconnect(); }
+    mode = TRYING;
+    leaveReconnecting();
     return;
   }
   if (!wantsWifi() || hotspotInUse() || (mode == TRYING && (associated() || millis() - connectingSince() < CONNECTING))) return;
@@ -604,8 +626,12 @@ void stayInTouch() {
 }  // namespace
 
 void betterRingStop() {
-  if (on) radioStop();
+  if (!on) return;
   on = false;
+  leaveReconnecting();
+  // WLED takes the WiFi driver down next. A frame that is still on its way then would crash it.
+  for (const unsigned long since = millis(); radioBusy() && millis() - since < LEAVING;) delay(1);
+  radioStop();
 }
 
 // After each time WLED sets up the WiFi.
@@ -725,7 +751,7 @@ int betterRingAnswer(const char* id, uint8_t*& data, size_t& size) {
 
 String betterRingList() {
   String list = F("{\"channel\":");
-  list += String(on ? (int)radioChannel() : 0);
+  list += String(on ? (int)channel : 0);  // not from the driver, which WLED may be taking down
   list += F(",\"parts\":");
   list += String((int)MAX_COMMAND);
   list += F(",\"near\":[");

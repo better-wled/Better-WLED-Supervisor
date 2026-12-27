@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.29.0
+
+- Two possible causes of a crash with **ESP-NOW Ring** when the WiFi is lost are fixed: the radio was stopped while messages
+  were still being sent, and the ESP32 could reconnect by itself while WLED was restarting the WiFi
+
+This is new firmware, so update your controllers. Use USB for one that keeps restarting.
+
 ## 1.28.0
 
 - **ESP-NOW Ring** is now a checkbox in **New Device** and **Edit**. Ticking it there turns it on for all controllers if it
