@@ -30,12 +30,13 @@ import trust  # noqa: E402
 
 A, B, C, D = (f"0200000000{n:02x}" for n in range(10, 14))
 MASTER = "ab" * 32
+KEY = trust.load_private(trust.create())
 
 
 def with_settings(program: pathlib.Path, device_id: str, master: str = MASTER) -> pathlib.Path:
     settings = image.block(
         wifi={"ssid": "Home", "password": "password"}, device={"name": device_id, "hostname": "", "ap_password": ""},
-        device_id=device_id, home=("127.0.0.1", 1), keys=[(bytes(91), "0" * 16)],
+        device_id=device_id, home=("127.0.0.1", 1), keys=[(trust.der(KEY.public_key()), trust.key_id(KEY.public_key()))],
         ring=(ring.group(master), ring.key(master, device_id)))
     content = program.read_bytes()
     start = content.index(image.MARK)
@@ -71,15 +72,17 @@ class Air(asyncio.DatagramProtocol):
 class Node:
     """A controller. It is a web server as well, while it has WiFi."""
 
-    async def start(self, program, mac, port, seed):
+    async def start(self, program, mac, port, seed, files):
+        files.mkdir()
+        self.files = files
         self.mac, self.wifi, self.lock = mac, True, asyncio.Lock()
         self.process = await asyncio.create_subprocess_exec(
             program, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            env={**os.environ, "HUB": str(port), "MAC": mac, "SEED": str(seed), "ASAN_OPTIONS": "detect_leaks=0"})
+            env={**os.environ, "HUB": str(port), "MAC": mac, "SEED": str(seed), "FILES": str(files), "ASAN_OPTIONS": "detect_leaks=0"})
         app = web.Application()
         app.router.add_get("/better/ring", self.get)
         app.router.add_post("/better/ring", self.post)
-        app.router.add_get("/json/info", lambda _: web.json_response({"ver": "16.1.0", "better": "x", "ws": 1, "name": mac, "mac": mac, "repo": firmware.OWN_BUILD}))
+        app.router.add_get("/json/info", self.info)
         for path in ("effects", "fxdata", "palettes"):
             app.router.add_get(f"/json/{path}", lambda _, path=path: web.json_response([path]))
         app.router.add_get("/json/palx", lambda r: web.json_response({"m": 1, "p": r.query["page"]}))
@@ -118,6 +121,10 @@ class Node:
         if not self.wifi:
             await asyncio.sleep(30)
 
+    async def info(self, request):
+        await self.alive()
+        return web.json_response({"ver": "16.1.0", "better": "x", "ws": 1, "name": self.mac, "mac": self.mac, "repo": firmware.OWN_BUILD})
+
     async def direct(self, request):
         await self.alive()
         return web.json_response({"state": {"direct": True}, "info": {}})
@@ -148,13 +155,17 @@ class RingTest(unittest.IsolatedAsyncioTestCase):
     def setUpClass(cls):
         cls.tmp = pathlib.Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
         code, stubs = ROOT / "better_wled/trust", ROOT / "tests/stubs"
-        subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}", f"-I{code}",
-                        stubs / "ring.cpp", code / "better_settings.cpp", "-o", cls.tmp / "node"], check=True)
+        ecc = cls.tmp / "src/dependencies/micro-ecc"
+        shutil.copytree(code / "micro-ecc", ecc)
+        subprocess.run(["gcc", "-O1", "-c", ecc / "uECC.c", "-o", cls.tmp / "ecc.o"], check=True)
+        subprocess.run(["g++", "-std=c++17", "-O1", "-fsanitize=address,undefined", "-Wall", "-DBETTER_TEST", f"-I{stubs}", f"-I{code}", f"-I{cls.tmp}",
+                        stubs / "ring.cpp", code / "better_settings.cpp", code / "better_trust.cpp", code / "better_update.cpp", cls.tmp / "ecc.o", "-o", cls.tmp / "node"], check=True)
 
     async def asyncSetUp(self):
         self.transport, self.air = await asyncio.get_running_loop().create_datagram_endpoint(Air, ("127.0.0.1", 0))
         self.port, self.nodes = self.transport.get_extra_info("sockname")[1], {}
         self.session = aiohttp.ClientSession()
+        self.folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.data = {"ring": {"on": True, "key": MASTER}, "devices": {}}
         self.app = {"http": self.session, "devices": {}}
         self.ring = ring.Ring(self.app, types.SimpleNamespace(data=self.data), pathlib.Path(self.enterContext(tempfile.TemporaryDirectory())))
@@ -167,7 +178,7 @@ class RingTest(unittest.IsolatedAsyncioTestCase):
 
     async def add(self, *macs, master=MASTER):
         for mac in macs:
-            node = self.nodes[mac] = await Node().start(with_settings(self.tmp / "node", mac, master), mac, self.port, len(self.nodes) + 1)
+            node = self.nodes[mac] = await Node().start(with_settings(self.tmp / "node", mac, master), mac, self.port, len(self.nodes) + 1, self.folder / mac)
             self.data["devices"][mac] = {"mac": mac, "name": mac}
             self.app["devices"][mac] = types.SimpleNamespace(mac=mac, host=node.host, name=mac)
 
@@ -209,6 +220,69 @@ class RingTest(unittest.IsolatedAsyncioTestCase):
 
     async def has(self, mac, expected):
         return await self.nodes[mac].near() == expected
+
+    async def firmware(self, content, mac=B, key=KEY, tell=lambda at: None):
+        about = await self.ring.about(mac)
+        await self.ring.update(mac, content, trust.sign(key, mac, about["challenge"], content), tell)
+
+    async def test_firmware(self):
+        await self.add(A, B, C)
+        self.air.between((A, C), (C, B))  # not heard directly
+        await self.lost(B)
+        self.ring.ways = lambda mac, ways=self.ring.ways: [way for way in ways(mac) if way["mac"] == A]
+        secret = b"the password of the WiFi"
+        content = b"1.27.0;" + random.Random(1).randbytes(150_000) + secret * 40
+        self.air.loss, told = 0.15, []
+        self.assertEqual((await self.ring.about(B))["better"], "1.26.0")
+        boot = self.ring.boots[B]
+        self.air.frames.clear()
+        await self.firmware(content, tell=told.append)
+        self.assertEqual((self.nodes[B].files / "running.bin").read_bytes(), content)
+        self.assertEqual((told, told[-1]), (sorted(told), len(content)))
+        self.assertFalse([1 for _, frame in self.air.frames if secret[:12] in frame])
+        self.air.loss = 0
+        async def back():
+            try:
+                about = await self.ring.about(B)
+            except ring.NoWay:
+                return False
+            return self.ring.boots[B] != boot and about["better"] == "1.27.0"
+        await self.until(back, 20)
+
+    async def test_firmware_that_is_refused(self):
+        await self.add(A, B)
+        self.air.between((A, B))
+        await self.lost(B)
+        files = self.nodes[B].files
+        with self.assertRaisesRegex(ring.Refused, "signature"):
+            await self.firmware(b"9;" + bytes(20_000), key=trust.load_private(trust.create()))
+        with self.assertRaisesRegex(ring.Refused, "no firmware of WLED"):
+            await self.firmware(b"X" + bytes(20_000))
+        self.assertEqual(list(files.iterdir()), [])
+        # Signed, but changed later.
+        about = await self.ring.about(B)
+        signature = trust.sign(KEY, B, about["challenge"], b"9;" + bytes(20_000))
+        with self.assertRaisesRegex(ring.Refused, "signature"):
+            await self.ring.update(B, b"8;" + bytes(20_000), signature, lambda at: None)
+        # A recorded signature does not work twice.
+        with self.assertRaisesRegex(ring.Refused, "signed"):
+            await self.ring.update(B, b"9;" + bytes(20_000), signature, lambda at: None)
+        # The connection breaks and comes back.
+        def breaks(at):
+            if at < 12_000:
+                self.air.between()
+                asyncio.get_running_loop().call_later(1.2, self.air.between, (A, B))
+        await self.firmware(b"9;" + bytes(20_000), tell=breaks)
+        self.assertEqual((files / "running.bin").stat().st_size, 20_002)
+
+    async def test_passed_on_by_an_earlier_version(self):
+        await self.add(A, B)
+        self.air.between((A, B))
+        await self.lost(B)
+        for about in self.ring.near.values():
+            about["parts"] = ring.SMALL
+        await self.firmware(b"9;" + bytes(30_000))
+        self.assertEqual((self.nodes[B].files / "running.bin").stat().st_size, 30_002)
 
     async def test_half_of_it_gets_lost(self):
         await self.add(A, B)
@@ -368,6 +442,62 @@ class RingTest(unittest.IsolatedAsyncioTestCase):
         self.ring.lost.clear()
         async with client.post(f"{root}/json/state", json={"bri": 11}) as response:
             self.assertEqual(await response.json(), {"bri": 11})
+        # On the WiFi again, but someone chose ESP-NOW.
+        self.nodes[B].wifi = True
+        await self.nodes[B].say("wifi 6")
+        self.ring.lost.clear()
+        async def button():
+            return next(d["ring"] for d in await (await client.get("/devices")).json() if d["name"] == "Desk")
+        self.assertEqual(await button(), {"chosen": False, "lost": False, "uses": False, "through": "Shelf"})
+        async with client.post(f"/firmware/route/{desk.id}", json={"ring": True}) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual((await button())["uses"], True)
+        self.assertEqual(json.loads((folder / "firmware.json").read_text())["ring"]["chosen"], [B])
+        async with client.post(f"{root}/json/si", json={"bri": 12, "v": True}) as response:
+            self.assertEqual((await response.json())["state"], {"bri": 12})
+        async with client.post(f"{root}/json/state", json={"psave": 1}) as response:  # over the WiFi
+            self.assertEqual((await response.json())["state"], {"direct": True})
+        self.assertEqual((await client.get(f"{root}/ws")).status, 503)
+        self.ring.updating.add(B)
+        self.assertEqual((await client.post(f"{root}/json/si", json={"bri": 13})).status, 503)
+        self.ring.updating.clear()
+        ways, self.ring.ways = self.ring.ways, lambda mac: []  # nobody hears it: the WiFi all the same
+        async with client.post(f"{root}/json/si", json={"bri": 14}) as response:
+            self.assertEqual((await response.json())["state"], {"direct": True})
+        async with client.post(f"/firmware/route/{desk.id}", json={"ring": True}) as response:
+            self.assertIn("No other controller", (await response.json())["error"])
+        self.ring.ways = ways
+        async with client.post(f"/firmware/route/{desk.id}", json={"ring": False}) as response:
+            self.assertEqual(response.status, 200)
+        self.assertEqual((await button())["uses"], False)
+        # An update of one without WiFi, from the Firmware page to the end.
+        await self.nodes[B].lose_wifi()
+        self.ring.lose(B)
+        app.data["keys"] = [trust.private_text(KEY)]
+        app.data["release"] = {"tag": "v16.1.0", "boards": [{"id": "esp32dev", "release": "ESP32", "chip": "ESP32"}]}
+        app.data["wifi"]["ssid"], app.data["address"] = "Home", "127.0.0.1"
+        content = b"1.27.0;" + bytes(60_000)
+        async def prepare(job, device, tag):
+            place = app.cache / "images" / job.device
+            place.mkdir(parents=True)
+            (place / "firmware.bin").write_bytes(content)
+            (place / "image.json").write_text(json.dumps({"fingerprint": app.fingerprint(job.device, device, tag), "version": "16.1.0", "better": "1.27.0", "chip": "ESP32"}))
+        async def update():
+            async with client.post(f"/firmware/update/{B}", json={}) as response:
+                self.assertEqual(response.status, 200, await response.text())
+            async def finished():
+                return app.jobs[-1] if app.jobs[-1].state in ("done", "failed") else None
+            return await self.until(finished, 40)
+        with unittest.mock.patch.object(app, "prepare", prepare), unittest.mock.patch.object(app.sync, "home", return_value=("127.0.0.1", 8098)), unittest.mock.patch.object(app.sync, "port", 8098):
+            info = self.ring.file(B, "json/info")
+            info.write_text(json.dumps({**json.loads(info.read_text()), "better": "1.26.0"}))
+            job = await update()
+            self.assertIn("once over the WiFi or USB", job.step)
+            info.write_text(json.dumps({**json.loads(info.read_text()), "better": "1.27.0"}))
+            job = await update()
+        self.assertEqual((job.state, job.step), ("done", "Done by ESP-NOW. Running WLED 16.1.0 with Better WLED 1.27.0"), "\n".join(job.log))
+        self.assertEqual((self.nodes[B].files / "running.bin").read_bytes(), content)
+        self.assertEqual(self.ring.updating, set())
         # A toggle may have arrived, so it is not done twice.
         self.assertTrue(better_wled.RELATIVE.search(b'{"on":"t"}'))
         self.assertTrue(better_wled.RELATIVE.search(b'{"bri":"~10"}'))

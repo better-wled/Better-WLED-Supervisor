@@ -5,7 +5,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-int link = -1;
+int air = -1;
 uint8_t tuned = 1;
 bool paused = false;
 unsigned long since = 0;
@@ -16,23 +16,23 @@ uint8_t min(uint8_t a, uint8_t b) { return a < b ? a : b; }
 
 bool hasWifi() { return wifiWorks; }
 bool radioStart() {
-  if (link >= 0) return true;
-  link = socket(AF_INET, SOCK_DGRAM, 0);
-  fcntl(link, F_SETFL, O_NONBLOCK);
+  if (air >= 0) return true;
+  air = socket(AF_INET, SOCK_DGRAM, 0);
+  fcntl(air, F_SETFL, O_NONBLOCK);
   sockaddr_in to{};
   to.sin_family = AF_INET;
   to.sin_port = htons(atoi(setting("HUB")));
   inet_pton(AF_INET, "127.0.0.1", &to.sin_addr);
-  if (connect(link, (sockaddr*)&to, sizeof(to))) return false;
+  if (connect(air, (sockaddr*)&to, sizeof(to))) return false;
   uint8_t hello[7] = {0};  // so that the hub knows which one this is
   memcpy(hello + 1, ring->mac, 6);
-  return send(link, hello, 7, 0) > 0;
+  return send(air, hello, 7, 0) > 0;
 }
 void radioStop() {}
 bool radioSend(const Frame& frame, size_t size) {
   uint8_t packet[251] = {tuned};
   memcpy(packet + 1, &frame, size);
-  return send(link, packet, size + 1, 0) > 0;
+  return send(air, packet, size + 1, 0) > 0;
 }
 uint8_t radioChannel() { return tuned; }
 void setRadioChannel(uint8_t to) { tuned = to; }
@@ -56,7 +56,7 @@ bool carryOut(const uint8_t* json, size_t size, String& state) {
 
 void hear() {
   uint8_t packet[300];
-  for (ssize_t size; (size = recv(link, packet, sizeof(packet), 0)) > 0;) {
+  for (ssize_t size; (size = recv(air, packet, sizeof(packet), 0)) > 0;) {
     // Searching for its network, it hears nothing.
     if (packet[0] == tuned && (wifiWorks || paused)) arrived(packet + 1, size - 1, -50);
   }

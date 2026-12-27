@@ -46,7 +46,7 @@ on the Firmware page.
   on the controller, which keeps one small page for WiFi setup.
 - **Your settings:** name, network address, WiFi, static IP and hotspot password. With usermods or
   other WLED build options, the app builds the firmware itself. LEDs and pins are not built in; set them in WLED itself.
-- **ESP-NOW Ring:** optional. Controllers with weak WiFi can still be controlled, through others that hear them.
+- **ESP-NOW Ring:** optional. Controllers with weak WiFi can still be controlled and updated, through others that hear them.
 - **Configuration in Home Assistant:** controllers get their LEDs, presets and other settings from Home
   Assistant when they start, before they use any pin. Without it, they use their own copy after a minute.
 

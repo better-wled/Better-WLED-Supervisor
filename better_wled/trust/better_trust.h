@@ -20,6 +20,14 @@ void betterLogAnswer(AsyncWebServerRequest* request);  // better_log.cpp
 const char* betterSyncRevision();
 bool betterSyncAccept(const char* revision);
 
+// The same for firmware that comes by ESP-NOW Ring (better_update.cpp), with anything as the request.
+const char* betterTrustBegin(AsyncWebServerRequest* request, const String& hex, const char* mac);
+const char* betterTrustData(AsyncWebServerRequest* request, size_t index, const uint8_t* data, size_t len, bool isFinal);
+const char* betterChallenge();  // a new one
+bool betterUpdateCommand(uint8_t* data, size_t size, String& answer);
+bool betterUpdating();
+void betterUpdateLoop();
+
 // Called with every part of an upload before it is written. Returns why it is refused, or nullptr.
 // The last part is only written once the signature is right, so a refused update never becomes active.
 const char* betterTrustCheck(AsyncWebServerRequest* request, size_t index, const uint8_t* data, size_t len, bool isFinal);

@@ -287,7 +287,8 @@ async def list_devices(request: web.Request) -> web.Response:
     devices = sorted(request.app["devices"].values(), key=lambda device: device.name.lower())
     started = request.app["firmware"].sync.status  # how, such as without its GPIOs
     return web.json_response([
-        {"id": device.id, "name": device.name, "ours": device.ours, "started": started.get(device.mac, {}).get("config", "")}
+        {"id": device.id, "name": device.name, "ours": device.ours, "started": started.get(device.mac, {}).get("config", ""),
+         "ring": request.app["firmware"].ring.button(device.mac)}
         for device in devices if not device.hidden
     ])
 
@@ -305,6 +306,12 @@ async def handle_device(request: web.Request) -> web.StreamResponse:
     if device.mac in ring.lost:
         return await over_ring(request, device)
     path = request.match_info["path"]
+    if ring.uses(device.mac) and request.method in ("GET", "POST"):  # chosen, while it is on the WiFi
+        if path == "ws":
+            return web.Response(status=503, text="Not over ESP-NOW")
+        if path in STATE and not changes_presets(await request.read()):
+            return await over_ring(request, device)
+        return await over_wifi(request)
     if not ring.ways(device.mac) or request.headers.get("Upgrade") or not (path in STATE or path in PAGES and request.method == "GET"):
         return await over_wifi(request)
     twice = request.method == "GET" or not RELATIVE.search(await request.read())
@@ -326,6 +333,8 @@ async def over_ring(request: web.Request, device: Device) -> web.StreamResponse:
         return problem(request, 502, f"{device.name} is not responding", "It is not on the WiFi, and no other controller hears it by ESP-NOW.")
     headers = {"X-Better-Ring": quote(ways[0]["name"]), "Cache-Control": "no-store"}
     info = ring.info(device.mac)
+    if path in STATE and device.mac in ring.updating:
+        return web.json_response({"error": 3}, status=503, headers=headers)
     if path in STATE:
         command = await request.read() if request.method == "POST" else b""
         try:

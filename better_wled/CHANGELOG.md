@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.27.0
+
+- New button next to **Info**: control a controller over **WiFi** or by **ESP**-NOW. It is there while **ESP-NOW Ring** is on
+- Firmware updates by ESP-NOW, for controllers without WiFi and ones you set to **ESP**. The firmware is signed as before,
+  and encrypted because your WiFi password is in it. Each controller needs this version once over WiFi or USB first
+- **New Device** and **Edit** now say whether ESP-NOW Ring is on. It is one option for all devices, under **Global options**.
+  **ESP-NOW Wireless** is something else, for WiZ remotes, and turns the ring off for that device
+- Removed the example `WLED_MAX_BUSSES=4` from the build options, because WLED 16 ignores it
+
 ## 1.26.0
 
 - New **ESP-NOW Ring** under **Global options**: controllers with weak WiFi can still be controlled. When one does not answer

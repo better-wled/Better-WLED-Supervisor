@@ -404,7 +404,7 @@ class FirmwareTest(Base):
         parts = [firmware.DEFAULTS, firmware.TRUST_CODE, firmware.PAGES_VERSION, *map(
             inspect.getsource, (firmware.my_config, firmware.override_ini, firmware.customized)), image.LAYOUT.format]
         now = hashlib.sha256(repr(parts).encode()).hexdigest()[:16]
-        self.assertEqual((firmware.BETTER_VERSION, now), ("1.26.0", "a3ac9bb62cfa4a53"))
+        self.assertEqual((firmware.BETTER_VERSION, now), ("1.27.0", "c8b4667c63736bde"))
         app = re.search(r'^version: "(.*)"', (ROOT / "better_wled/config.yaml").read_text(), re.M)[1]
         self.assertLessEqual(firmware.version_key(firmware.BETTER_VERSION), firmware.version_key(app))
 

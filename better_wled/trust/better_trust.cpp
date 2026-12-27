@@ -99,6 +99,8 @@ void betterRandom(char* out) {
   }
 }
 
+const char* betterChallenge() { betterRandom(challenge); return challenge; }
+
 const char* betterTrustBegin(AsyncWebServerRequest* request, const String& hex, const char* mac) {
   current = nullptr;
   if (!challenge[0] || !readSignature(hex.c_str())) return "This controller only accepts updates signed by its Home Assistant.";
@@ -152,7 +154,7 @@ void betterTrustInit(AsyncWebServer& server) {
   betterRingInit(server);
 #endif
   server.on("/better/trust", HTTP_GET, [](AsyncWebServerRequest* request) {
-    betterRandom(challenge);
+    betterChallenge();
     char id[sizeof(betterBlock.id)], home[sizeof(betterBlock.home)];
     BETTER_GET(id, id);
     BETTER_GET(home, home);

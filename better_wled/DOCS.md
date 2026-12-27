@@ -241,15 +241,22 @@ the app sends your commands through another one that hears it, across up to thre
 controller keeps trying to connect to it. The status next to **Info** then says **Ring**, and the Firmware page shows through
 which one, and whom each hears. A new controller joins by itself with its first firmware.
 
+The button next to **Info** says **WiFi** or **ESP**, and changes between them. With **ESP**, the lights are controlled and
+updated through the ring also while the controller is on the WiFi; settings and saving presets still use the WiFi. A controller
+that loses its WiFi changes to **ESP** by itself, and back. If no other controller hears it, the WiFi is used all the same.
+
 - **What works:** power, brightness, colours, effects, palettes, segments and applying presets.
-- **What needs the WiFi:** settings, saving presets, updates, the live preview and the console. Home Assistant's own WLED
+- **Updates** take a few minutes and work from Better WLED 1.27.0 on, so install that once over WiFi or USB. The controller that
+  passes them on needs it too, or it goes more slowly. If the transfer breaks, the controller keeps its old firmware. Changed
+  options, such as another WiFi, still need an update over the WiFi. While it is updated, its lights do not react.
+- **What needs the WiFi:** settings, saving presets, the live preview and the console. Home Assistant's own WLED
   integration does not know about the ring either, so its entities are still unavailable.
 - **At least one controller needs good WiFi**, and has to be near enough to the weak one, or to one in between.
 - **They have to use the same WiFi channel.** With several access points on different channels, only those on the same
   one hear each other. A controller without WiFi looks for the others on channels 1 to 13. Set your access points to the same
   2.4 GHz channel if it does not work.
 - A command can take a few seconds. While a controller tries the WiFi again, it may not hear the others.
-- Commands are signed with a key for each controller, so nobody else can send or repeat them, but they are not encrypted.
+- Commands are signed with a key for each controller, so nobody else can send or repeat them, but they are not encrypted. Firmware is.
 - WiFi sleep is off while the ring is on, so a controller uses a little more power.
 - It is not used on controllers built with WLED's own ESP-NOW, for WLED remotes.
 - It cannot help a controller that keeps restarting. See above.

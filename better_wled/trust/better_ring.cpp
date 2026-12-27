@@ -6,7 +6,8 @@
 //
 // A command is only carried out with a code made with this controller's own key, which the app put into its firmware, and
 // once: its number must be higher than the last one, and it names the present start of the controller. What is sent can be
-// heard by others nearby, so only the state of the lights goes this way: no settings, passwords or firmware.
+// heard by others nearby, so no settings or passwords go this way: only the state of the lights, and new firmware
+// (better_update.cpp). Firmware has the WiFi password in it, so that is encrypted, also with the controller's own key.
 //
 // ESP-NOW only works between controllers on the same WiFi channel. One without WiFi would search all channels for its
 // network the whole time and hear nothing. So it looks for the others and stays on their channel between two attempts.
@@ -39,14 +40,14 @@ void betterRingInit(AsyncWebServer& server) {}
 namespace {
 
 #ifdef ESP8266
-constexpr size_t RECEIVED = 5, SENDING = 6, NEIGHBOURS = 12, MAX_ANSWER = 12;
+constexpr size_t RECEIVED = 5, SENDING = 6, NEIGHBOURS = 12, MAX_ANSWER = 12, MAX_COMMAND = 12;
 #else
-constexpr size_t RECEIVED = 16, SENDING = 16, NEIGHBOURS = 32, MAX_ANSWER = 24;
+constexpr size_t RECEIVED = 16, SENDING = 16, NEIGHBOURS = 32, MAX_ANSWER = 24, MAX_COMMAND = 24;
 #endif
-constexpr size_t MAX_COMMAND = 8;               // parts, as MAX_ANSWER
+constexpr size_t SMALL = 8;                     // parts. All of a larger command are only sent once, then those that are missing
 constexpr uint8_t HOPS = 3;                     // how often a frame is repeated by others
 constexpr size_t CODE = 16;                     // of the 32 bytes of the HMAC
-constexpr size_t SEEN = 48;
+constexpr size_t SEEN = 64;
 constexpr unsigned long HELLO = 10000;          // ms
 constexpr unsigned long GONE = 35000;           // a neighbour that is not heard this long
 constexpr unsigned long GIVE_UP = 11000;        // on an answer
@@ -59,7 +60,8 @@ constexpr uint8_t CHANNELS = 13;
 struct __attribute__((packed)) Frame {
   char mark[2];       // "BR"
   uint8_t group[4];   // of the Home Assistant this belongs to
-  uint8_t type;       // 'H': I am here, '?': who is here, 'C': part of a command, 'R': part of the answer
+  uint8_t type;       // 'H': I am here, '?': who is here, 'C': part of a command, 'R': part of the answer,
+                      // 'N': which parts of a command have arrived
   uint8_t hops;       // left
   uint8_t mac[6];     // C: who it is for; otherwise who it is from
   uint8_t id[4];
@@ -86,6 +88,7 @@ struct Ring {
   uint8_t* command;
   size_t commandSize, commandNext;
   uint8_t to[6], id[4], attempt;
+  uint32_t missing;                 // its parts that are still to be sent, one bit for each
   bool asking;
   unsigned long asked, tried;
   uint8_t* answer;
@@ -94,6 +97,8 @@ struct Ring {
   // A command for this controller, and what it answers.
   uint8_t* mine;
   uint8_t mineParts, mineLast, mineId[4];
+  bool complete;
+  uint8_t mineAttempt;
   uint32_t mineHas, last;           // last: the number of the last one that was carried out
   uint8_t *reply, replyId[4], replyAttempt;
   size_t replySize, replyNext;
@@ -159,8 +164,27 @@ void makeCode(char kind, const uint8_t* id, const uint8_t* data, size_t size, ui
   memcpy(out, digest, CODE);
 }
 
-uint32_t number(const uint8_t* id) { return (uint32_t)id[0] << 24 | (uint32_t)id[1] << 16 | id[2] << 8 | id[3]; }
 void putNumber(uint8_t* out, uint32_t value) { for (int i = 3; i >= 0; i--, value >>= 8) out[i] = value; }
+
+// Encrypts or decrypts a piece of firmware. Never twice in the same way: no number is used again in one start.
+void cipher(const uint8_t* id, uint8_t* data, size_t size) {
+  uint8_t block[32], counter[4];
+  for (size_t i = 0; i < size; i++) {
+    if (i % 32 == 0) {
+      putNumber(counter, i / 32);
+      Hash stream;
+      stream.add("BetterRing-ENC1", 15);
+      stream.add(ring->key, sizeof(ring->key));
+      stream.add(ring->boot, 4);
+      stream.add(id, 4);
+      stream.add(counter, 4);
+      stream.end(block);
+    }
+    data[i] ^= block[i % 32];
+  }
+}
+
+uint32_t number(const uint8_t* id) { return (uint32_t)id[0] << 24 | (uint32_t)id[1] << 16 | id[2] << 8 | id[3]; }
 
 bool readHex(const char* hex, uint8_t* out, size_t size) {
   if (strlen(hex) != 2 * size) return false;
@@ -335,36 +359,43 @@ bool sendPart(char type, const uint8_t* mac, const uint8_t* id, uint8_t attempt,
   return true;
 }
 
-void sendNext() {
+// Whether something was sent.
+bool sendNext() {
   const unsigned long now = millis();
-  if (now - ring->sent < 4) return;  // each takes about 2 ms
-  ring->sent = now;
   for (Slot& slot : ring->sending) {
     if (!slot.size || (long)(now - slot.at) < 0) continue;
-    radioSend(slot.frame, slot.size);
+    if (!radioSend(slot.frame, slot.size) && now - slot.at < 100) return false;
     slot.size = 0;
-    return;
+    return true;
   }
-  if (sendPart('R', ring->mac, ring->replyId, ring->replyAttempt, ring->reply, ring->replySize, ring->replyNext)) return;
+  if (sendPart('R', ring->mac, ring->replyId, ring->replyAttempt, ring->reply, ring->replySize, ring->replyNext)) return true;
   // The web server's task may replace the command.
-  uint8_t copy[PART];
   Frame frame;
   size_t length = 0;
   LOCK;
   const size_t parts = (ring->commandSize + PART - 1) / PART;
-  if (ring->asking && ring->command && ring->commandNext < parts) {
-    prepare(frame, 'C', ring->to, ring->id, HOPS);
-    frame.attempt = ring->attempt;
-    frame.part = ring->commandNext;
-    frame.parts = parts;
-    length = ring->commandNext + 1 < parts ? PART : ring->commandSize - ring->commandNext * PART;
-    memcpy(copy, ring->command + ring->commandNext * PART, length);
-    ring->commandNext++;
+  if (ring->asking && ring->command) {
+    while (ring->commandNext < parts && !(ring->missing >> ring->commandNext & 1)) ring->commandNext++;
+    if (ring->commandNext < parts) {
+      prepare(frame, 'C', ring->to, ring->id, HOPS);
+      frame.attempt = ring->attempt;
+      frame.part = ring->commandNext;
+      frame.parts = parts;
+      length = ring->commandNext + 1 < parts ? PART : ring->commandSize - ring->commandNext * PART;
+      memcpy(frame.data, ring->command + ring->commandNext * PART, length);
+    }
   }
   UNLOCK;
-  if (!length) return;
-  memcpy(frame.data, copy, length);
-  radioSend(frame, HEAD + length);
+  if (!length) return false;
+  // Many frames in a row are only repeated by others if they are needed.
+  if (parts > SMALL && ring->attempt < 10) for (const Neighbour& one : ring->neighbours)
+    if (one.at && !one.hops && now - one.at < GONE && !memcmp(one.mac, frame.mac, 6)) frame.hops = 0;
+  if (!radioSend(frame, HEAD + length)) return false;
+  LOCK;
+  if (!memcmp(frame.id, ring->id, 4) && frame.attempt == ring->attempt && ring->commandNext == frame.part) ring->commandNext++;
+  UNLOCK;
+  ring->tried = now;
+  return true;
 }
 
 // --- Receiving ----------------------------------------------------------------------------------------
@@ -421,10 +452,13 @@ void obey(uint8_t attempt) {
   uint8_t difference = 0;
   for (size_t i = 0; i < CODE; i++) difference |= code[i] ^ ring->mine[i];
   if (difference) return;
-  if (mode == HOLDING && !hasWifi() && millis() - holding < BUSY) postponeWifi(millis() - CONNECTING);
+  if (mode == HOLDING && !hasWifi() && (millis() - holding < BUSY || betterUpdating())) postponeWifi(millis() - CONNECTING);
   String state;
   if (!memcmp(ring->mine + CODE, ring->boot, 4) && number(ring->mineId) > ring->last) {
-    if (!carryOut(ring->mine + CODE + 4, size - CODE - 4, state)) return;  // the next attempt
+    uint8_t* content = ring->mine + CODE + 4;
+    const size_t length = size - CODE - 4;
+    if (length > 6 && content[0] == 'U' && content[1] == 'D') cipher(ring->mineId, content + 6, length - 6);  // after the offset
+    if (!(length && content[0] == 'U' ? betterUpdateCommand(content, length, state) : carryOut(content, length, state))) return;  // the next attempt
     ring->last = number(ring->mineId);
   }
   // Without a state, this tells the app which start and number are right.
@@ -440,6 +474,21 @@ void obey(uint8_t attempt) {
   ring->replyAttempt = attempt;
   ring->replyNext = 0;
   ring->replied = millis();
+}
+
+// Not part of handle(), which would then need this memory while a command is carried out.
+void __attribute__((noinline)) passOn(const Frame& frame, size_t size) {
+  Frame again = frame;
+  again.hops--;
+  queue(again, size, random(2, 25));  // not all at once
+}
+
+void __attribute__((noinline)) sayWhatArrived(uint8_t attempt) {
+  Frame frame;
+  prepare(frame, 'N', ring->mac, ring->mineId, HOPS);
+  frame.attempt = attempt;
+  putNumber(frame.data, ring->mineHas);
+  queue(frame, HEAD + 4, 0);
 }
 
 void handle(const Slot& slot) {
@@ -465,10 +514,24 @@ void handle(const Slot& slot) {
     }
     if (memcmp(frame.id, ring->mineId, 4)) { memcpy(ring->mineId, frame.id, 4); ring->mineHas = 0; }
     if (collect(ring->mine, ring->mineParts, ring->mineLast, ring->mineHas, frame, size, MAX_COMMAND)) {
-      obey(frame.attempt);
-      ring->mineHas = 0;
-    }
+      ring->mineAttempt = frame.attempt;
+      ring->complete = true;
+    } else if (frame.parts > SMALL && frame.part + 1 == frame.parts) sayWhatArrived(frame.attempt);
     return;
+  } else if (frame.type == 'N') {
+    bool wanted = false;
+    LOCK;
+    if (ring->asking && size == 4 && !memcmp(frame.id, ring->id, 4) && !memcmp(frame.mac, ring->to, 6)) {
+      wanted = true;
+      const size_t parts = (ring->commandSize + PART - 1) / PART;
+      if (frame.attempt == ring->attempt && parts > SMALL) {
+        ring->missing = ~number(frame.data) | 1u << (parts - 1);  // the last one is answered
+        ring->attempt++;
+        ring->commandNext = 0;
+      }
+    }
+    UNLOCK;
+    if (wanted) return;
   } else if (frame.type == 'R') {
     uint8_t* old = nullptr;
     bool wanted = false;
@@ -495,9 +558,7 @@ void handle(const Slot& slot) {
     }
   } else if (frame.type != 'C') return;
   if (!frame.hops) return;
-  Frame again = frame;
-  again.hops--;
-  queue(again, slot.size, random(2, 25));  // not all at once
+  passOn(frame, slot.size);
 }
 
 // --- Without WiFi: stay where the others are ----------------------------------------------------------
@@ -573,7 +634,8 @@ void betterRingStart() {
 void betterRingLoop() {
   if (!on) return;
   stayInTouch();
-  for (size_t i = 0; i < 4 && ring->receivedCount; i++) {
+  betterUpdateLoop();
+  for (size_t i = 0; i < RECEIVED && ring->receivedCount && !ring->complete; i++) {
     static Slot slot;
     LOCK;
     memcpy(&slot, &ring->received[ring->receivedFrom], sizeof(slot));
@@ -581,6 +643,11 @@ void betterRingLoop() {
     ring->receivedCount = ring->receivedCount - 1;
     UNLOCK;
     handle(slot);
+  }
+  if (ring->complete) {
+    obey(ring->mineAttempt);
+    ring->mineHas = 0;
+    ring->complete = false;
   }
   const unsigned long now = millis();
   if (mode != LOOKING && now - ring->hello >= (hasWifi() ? HELLO : HELLO / 3)) {
@@ -590,13 +657,19 @@ void betterRingLoop() {
   if (ring->reply && now - ring->replied > 2 * GIVE_UP) { free(ring->reply); ring->reply = nullptr; }
   if (ring->asking) {
     if (now - ring->asked > GIVE_UP) ring->asking = false;
-    else if (now - ring->tried > AGAIN && ring->commandNext * PART >= ring->commandSize) {
+    else if (now - ring->tried > AGAIN && ring->commandNext * PART >= ring->commandSize) {  // since the last part was sent
+      LOCK;
+      const size_t parts = (ring->commandSize + PART - 1) / PART;
+      ring->missing = parts > SMALL ? 1u << (parts - 1) : ~0u;  // of a large one, first ask what has arrived
       ring->tried = now;
       ring->attempt++;
       ring->commandNext = 0;
+      UNLOCK;
     }
   }
-  sendNext();
+  // Each takes about 3 ms, and WLED's loop may take longer.
+  if (now - ring->sent > 4 * 3) ring->sent = now - 4 * 3;
+  while (now - ring->sent >= 3 && sendNext()) ring->sent += 3;
 }
 
 // A command of the app for another controller. Returns the status for the answer to the app.
@@ -614,6 +687,7 @@ int betterRingAsk(const char* to, const char* id, const uint8_t* data, size_t si
   ring->commandSize = size;
   ring->commandNext = 0;
   ring->attempt = 1;
+  ring->missing = ~0u;
   memcpy(ring->to, mac, 6);
   memcpy(ring->id, digits, 4);
   ring->answer = nullptr;
@@ -652,6 +726,8 @@ int betterRingAnswer(const char* id, uint8_t*& data, size_t& size) {
 String betterRingList() {
   String list = F("{\"channel\":");
   list += String(on ? (int)radioChannel() : 0);
+  list += F(",\"parts\":");
+  list += String((int)MAX_COMMAND);
   list += F(",\"near\":[");
   const unsigned long now = millis();
   bool first = true;

@@ -64,7 +64,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.26.0"
+BETTER_VERSION = "1.27.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -1419,6 +1419,8 @@ class Firmware:
         if job.action == "restore":
             await self.restore(job)
             return
+        if job.action == "update" and await self.update_by_ring(job, tag):
+            return
         if job.action in ("update", "finish"):
             controller = await self.find(job, self.mac(job.device))
             if job.keep and controller["ours"]:
@@ -1454,6 +1456,89 @@ class Firmware:
                 job.step = done
         else:
             job.step = "Firmware is ready"
+
+    async def update_by_ring(self, job: Job, tag: str) -> bool:
+        """Through another controller, by ESP-NOW. False if it goes over the WiFi instead."""
+        mac = self.mac(job.device)
+        if not self.ring.uses(mac):
+            return False
+        # Someone may have chosen ESP-NOW while it is on the WiFi as well.
+        controller = next((c for c in await self.controllers() if c["mac"] == mac), None)
+        better = self.ring.info(mac).get("better", "")
+        if better and version_key(str(better)) < version_key(ring.UPDATES):
+            if controller:
+                job.say(f"Better WLED {better} cannot be updated by ESP-NOW yet, so this goes over the WiFi")
+                return False
+            raise Failed(f"It has no WiFi, and Better WLED {better} cannot be updated by ESP-NOW yet. Update it once over the WiFi or USB.")
+        job.step = "Asking the controller by ESP-NOW"
+        self.ring.updating.add(mac)
+        try:
+            before = await self.ring.about(mac)
+            if job.keep:
+                tag = f"v{before['ver']}"
+                if not TAG.fullmatch(tag):
+                    raise Failed(f"WLED {before['ver']} is not a release, so it cannot be built again.")
+            device = dict(self.data["devices"][job.device])
+            chip = next((b["chip"] for b in self.data["release"].get("boards", []) if b["id"] == device["board"]), None)
+            if chip and chip_name(before) != chip:
+                raise Failed(f"This firmware is for {chip}, but the controller is {chip_name(before)}.")
+            signer = self.key_for(before)
+            if controller:
+                await self.backup(job, controller)
+                job.step = "Saving the configuration in Home Assistant"
+                await self.sync.keep(job.device, controller["host"])
+            else:
+                job.say("It has no WiFi, so its settings are not copied now. The update does not change them")
+            image = self.image(job.device)
+            if not image or image["fingerprint"] != self.fingerprint(job.device, device, tag):
+                await self.prepare(job, device, tag)
+                image = self.image(job.device)
+            content = (self.cache / "images" / job.device / "firmware.bin").read_bytes()
+            way = self.ring.ways(mac)
+            job.step = "Sending the firmware by ESP-NOW. Keep both controllers powered"
+            if way:
+                job.say(f"Through {way[0]['name']}. This takes a few minutes")
+            told = 0
+
+            def tell(at: int) -> None:
+                nonlocal told
+                if (part := at * 100 // len(content)) >= told + 5 or part == 100:
+                    told = part
+                    job.say(f"Sent {part}% of {len(content) // 1024} KB")
+
+            before = await self.ring.about(mac)  # with a new challenge: building may have taken long
+            signature = await asyncio.to_thread(trust.sign, signer, mac, before["challenge"], content)
+            boot = self.ring.boots[mac]
+            await self.ring.update(mac, content, signature, tell)
+            job.step = "Waiting for the controller to restart"
+            until = time.monotonic() + 240
+            while True:
+                await asyncio.sleep(3)
+                try:
+                    after = await self.ring.about(mac)
+                    if self.ring.boots[mac] != boot:
+                        break
+                except ring.NoWay:
+                    pass
+                if time.monotonic() > until:
+                    raise Lost("The controller has the firmware, but did not come back within 4 minutes. Check that it has power.")
+        except ring.Refused as err:
+            raise Failed(f"The controller refused the firmware: {err} It keeps its old one.") from None
+        except ring.NoWay as err:
+            raise Failed(f"{err} The controller keeps its old firmware; try again.") from None
+        except NETWORK_ERRORS as err:
+            raise Failed(f"Its configuration could not be read ({sync.brief(err)}), so nothing was changed. Try again.") from err
+        finally:
+            self.ring.updating.discard(mac)
+        if after["better"] != image["better"] or after["ver"] != image["version"]:
+            raise Failed("The controller restarted, but still runs its previous firmware.")
+        done = f"Done by ESP-NOW. Running WLED {after['ver']} with Better WLED {after['better']}"
+        if controller:
+            self.sync.changed(controller["host"])
+        if job.device in self.data["wanted"] or job.device in self.data["unsent"]:
+            done += ". It gets the changed options when you install it again over the WiFi"
+        job.step = done
+        return True
 
     async def finish_reflash(self, job: Job) -> None:
         """What was changed when reflashing, such as the pins of a board template. Before, it would have restarted halfway."""
@@ -2119,6 +2204,17 @@ class Firmware:
                 started.append(controller["name"])
             except (Invalid, PinNeeded, *NETWORK_ERRORS) as err:
                 skipped.append(f"{controller['name']} ({sync.brief(err)})")
+        for mac in sorted(self.ring.lost):  # by ESP-NOW
+            info, key = self.ring.info(mac), self.key(mac)
+            behind = info and (version_key(str(info.get("better", ""))) < version_key(BETTER_VERSION) or (
+                tag and not keep and version_key(str(info["ver"])) < version_key(tag)))
+            if behind and key in self.data["devices"] and key != first and self.ring.uses(mac):
+                name = self.data["devices"][key]["name"]
+                try:
+                    self.queue(key, "update", keep, batch=True)
+                    started.append(name)
+                except Invalid as err:
+                    skipped.append(f"{name} ({err})")
         self.save()
         if not started and not skipped:
             return "" if first else "All controllers are up to date."
@@ -2371,6 +2467,12 @@ async def change(request: web.Request) -> web.Response:
             if any(name == other.name for other in listed.values() if other is not device and not other.hidden):
                 raise Invalid("Another controller already has this name.")
             firmware.rename("" if name == device.own_name else name, device.mac, device.host)
+        elif action == "route" and device_id:  # WiFi or ESP-NOW
+            if not (device := firmware.app["devices"].get(device_id)):
+                raise Invalid("This controller is no longer in the list.")
+            if (by_ring := body.get("ring") is True) and not firmware.ring.ways(device.mac):
+                raise Invalid("No other controller hears it by ESP-NOW now. Both need firmware with ESP-NOW Ring, and one of them good WiFi.")
+            firmware.ring.choose(device.mac, by_ring)
         elif action in ("show", "hide", "integrate") and device_id:
             await firmware.refresh_devices(firmware.app)
             if not (device := firmware.app["devices"].get(device_id)):

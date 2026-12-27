@@ -6,6 +6,7 @@
 #include <cstring>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <memory>
@@ -28,6 +29,7 @@ inline void delay(int ms) { std::this_thread::sleep_for(std::chrono::microsecond
 inline void yield() {}
 inline unsigned char errorFlag = 0;
 inline bool wifiWorks = false;
+inline bool betterRestartNow = false;
 #define WLED_CONNECTED wifiWorks
 
 // The controller's storage is the folder $FILES.

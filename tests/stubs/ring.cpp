@@ -9,18 +9,31 @@
 #include <sys/socket.h>
 #include <unistd.h>
 void betterLog(const char*) {}
-void betterRandom(char* out) { for (int i = 0; i < 4; i++) snprintf(out + 8 * i, 9, "%08x", (unsigned)rand() * 2u); }
+void betterLogAnswer(AsyncWebServerRequest*) {}
+const char* betterSyncState() { return ""; }
+const char* betterSyncRevision() { return ""; }
+bool betterSyncAccept(const char*) { return false; }
+bool betterSafeWithPins() { return false; }
+bool betterVoltageStart() { return false; }
+int betterVoltage() { return 0; }
 #define WLED_DISABLE_ESPNOW
 #include "better_ring.cpp"
 
-int main() {
+int main(int, char** arguments) {
   srand(atoi(getenv("SEED")));
   escapedMac.assign(getenv("MAC"));
+  if (getenv("WIFI")) { wifiWorks = true; tuned = atoi(getenv("WIFI")); }
   betterRingStart();
   std::string text;
   for (;;) {
     hear();
     betterRingLoop();
+    if (betterRestartNow) {
+      close(air);
+      setenv("SEED", std::to_string(rand()).c_str(), 1);
+      if (!wifiWorks) unsetenv("WIFI"); else setenv("WIFI", std::to_string(tuned).c_str(), 1);
+      execv(arguments[0], arguments);
+    }
     if (!wifiWorks && millis() - since > 18000) { since = millis(); betterRingStop(); betterRingStart(); }  // as WLED does
     pollfd input{0, POLLIN, 0};
     if (poll(&input, 1, 0) <= 0) { delay(4); continue; }

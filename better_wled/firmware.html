@@ -137,7 +137,8 @@
 		<label>SSID: <input type="text" name="ssid" maxlength="32"></label><br>
 		<label>Password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
 		<i id="ssid-hint"></i><br>
-		<label>WiFi power: <select name="power"></select></label>
+		<label>WiFi power: <select name="power"></select></label><br>
+		<i id="ring-hint"></i>
 	</div>
 	<div class="sec">
 		<h3>Network</h3>
@@ -169,8 +170,8 @@
 		<h3>Build options</h3>
 		<i>Without these, ready-made firmware is installed within minutes. With any of them, this Home Assistant builds the firmware itself, which can take half an hour.</i><br>
 		<label>ESP-NOW Wireless: <input type="checkbox" name="espnow"></label><br>
-		<i>For WiZ remotes and syncing without WiFi. Usually not needed.</i><br>
-		<label>Build options:<br><textarea name="defines" rows="4" placeholder="WLED_MAX_BUSSES=4"></textarea></label><br>
+		<i>Not the ESP-NOW Ring: WLED's own feature for WiZ remotes and syncing without WiFi. It turns the ring off for this device. Usually not needed.</i><br>
+		<label>Build options:<br><textarea name="defines" rows="4" ></textarea></label><br>
 		<i>One per line: NAME or NAME=VALUE.</i>
 	</details>
 	<p class="note"><i id="edit-note"></i></p>
@@ -459,10 +460,11 @@ function consoleOf(id) {
 
 /* A board template. */
 const layoutOf = (id) => state.layouts.find((layout) => layout.id === id);
+const newer = (a, b) => a.localeCompare(b, "en", { numeric: true }) > 0;
 /* Only the first ESP32, with firmware that can. */
 const measures = (device, { better }) => state.boards.find((b) => b.id === device.board)?.chip === "ESP32" && Boolean(better) && better.localeCompare("1.21.0", "en", { numeric: true }) >= 0;
 function row(device, job) {
-  const { id, controller, image } = device;
+  const { id, controller, image, ring } = device;
   const board = layoutOf(device.layout)?.name || state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
   const button = (text, action, body) => { const b = el("button", { type: "button", textContent: text }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id, body); return b; };
@@ -482,6 +484,10 @@ function row(device, job) {
     }
     else if (controller && !image?.current) buttons.push(button("Update its firmware", "update"));
     else if (controller) buttons.push(button("Install again", () => openEdit(device, device, { reflash: true, note: "Installs its firmware again. You can change its options first." })));
+    if (!controller && ring?.through && ring.better && newer(state.better, ring.better)) {
+      if (newer("1.27.0", ring.better)) buttons.push(el("p", { textContent: `Better WLED ${ring.better} cannot be updated by ESP-NOW yet. Update it once over WiFi or USB.` }));
+      else buttons.push(button("Update by ESP-NOW", "update"));
+    }
     if (!controller?.ours) buttons.push(button("Install over USB", () => openUsb(device)));
     if (controller) { const save = button("Save a copy", () => act(save, "backup", controller.mac)); buttons.push(save); }
     if (controller?.ours && measures(device, controller)) buttons.push(button("Measure voltage", "voltage"));
@@ -489,8 +495,9 @@ function row(device, job) {
   }
   const parts = [el("h3", { textContent: device.label || device.name }), el("p", { textContent: `${board}. ${status}` })];
   const { saved, config, home, testing, voltage } = device.configuration;
-  const { ring } = device, strength = (rssi) => rssi >= -65 ? "strong" : rssi >= -80 ? "medium" : "weak";
+  const strength = (rssi) => rssi >= -65 ? "strong" : rssi >= -80 ? "medium" : "weak";
   if (ring?.through && (ring.lost || !controller)) parts.push(el("p", { className: "warn", textContent: `No WiFi. It is controlled through ${ring.through} by ESP-NOW.` }));
+  else if (controller && ring?.through && ring.chosen) parts.push(el("p", { textContent: `Controlled through ${ring.through} by ESP-NOW, as you chose. It is on the WiFi as well.` }));
   else if (controller && ring?.hears) parts.push(el("p", { textContent: `ESP-NOW Ring: ${ring.hears.length ? `hears ${ring.hears.map((one) => `${one.name} (${one.hops ? "through others" : strength(one.rssi)})`).join(", ")}.` : "hears no other controller."}` }));
   if (safe) parts.push(el("p", { className: "warn", textContent: `It kept restarting because ${safe}. It now runs without its GPIOs, so the LEDs stay off. Restart tries again with the same settings.` }));
   else if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));
@@ -592,6 +599,7 @@ function openEdit(device, fields = device || {}, now = {}) {
   const common = state.defaults.power;
   powers(edit.power, common ? `Global (${common / 4} dBm)` : "WLED's default (19.5 dBm)", fields.power);
   edit.espnow.checked = Boolean(fields.espnow);
+  edit.espnow.onchange();
   edit.keep_gpio.checked = Boolean(device?.keep_gpio);
   $("advanced").open = Boolean(device?.keep_gpio || fields.espnow || fields.defines);
   $("ap-clear").hidden = !device?.has_ap_password;
@@ -605,6 +613,10 @@ function openEdit(device, fields = device || {}, now = {}) {
   show("edit");
   edit.name.focus();
 }
+/* The ring is one option for all devices. */
+edit.espnow.onchange = () => {
+  $("ring-hint").textContent = !state.ring ? "ESP-NOW Ring: off. Turn it on for all devices under Global options." : edit.espnow.checked ? "ESP-NOW Ring: off for this device, because ESP-NOW Wireless is on under Advanced." : "ESP-NOW Ring: on, from your global options.";
+};
 edit.board.onchange = () => {
   if (edit.layout.value && layoutOf(edit.layout.value).board !== edit.board.value) edit.layout.value = "";
   const layout = layoutOf(edit.layout.value), list = (pins) => pins.join(", ");

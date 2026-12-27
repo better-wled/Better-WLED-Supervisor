@@ -24,7 +24,7 @@
     @media (max-width: 1249px) and (min-width: 1024px) { .better-pick { max-width: 130px; } .top .btnwrap button { padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) { .top .btnwrap .better-pick button { width: 100%; padding-left: 8px; padding-right: 8px; } }
     @media (max-width: 1023px) and (min-width: 640px) { .better-pick { max-width: 160px; } }
-    @media (max-width: 639px) { .top .btnwrap button { width: 14.28%; } .top .btnwrap .better-pick { width: 100%; max-width: none; } .top .btnwrap .better-pick button { display: flex; justify-content: center; gap: 8px; } }
+    @media (max-width: 639px) { .top .btnwrap button { width: 14.28%; } .top .btnwrap.better-eight > button { width: 12.5%; padding-left: 0; padding-right: 0; } .top .btnwrap.better-eight > button .tab-label { font-size: 12px; line-height: 20px; } .top .btnwrap .better-pick { width: 100%; max-width: none; } .top .btnwrap .better-pick button { display: flex; justify-content: center; gap: 8px; } }
     .better-status .icons { height: 24px; vertical-align: top; }
     .better-status .icons svg { box-sizing: border-box; border-radius: 6px; }
     .better-status .tab-label { white-space: nowrap; }
@@ -59,6 +59,7 @@
     try { devices = await (await fetch(`${root}/devices`)).json(); } catch { return; }
     if (document.activeElement === select && select.options.length) return; // do not change an open list
     started = devices.find((device) => device.id === id)?.started;
+    drawRoute(devices.find((device) => device.id === id)?.ring);
     drawStatus();
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
     select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
@@ -80,16 +81,43 @@
   function arrange(toolbar) {
     const config = [...toolbar.children].find((button) => /settings/.test(button.getAttribute("onclick")));
     const order = ["buttonPower", "buttonSr", "buttonNl", "buttonSync", "buttonPcm", "buttonI"].map((name) => document.getElementById(name));
-    order.push(statusButton);
+    order.push(routeButton, statusButton);
     const advanced = document.querySelector("#buttonPcm .tab-label");
     if (advanced) advanced.textContent = "Advanced Mode";
     toolbar.prepend(...[...order, config].filter(Boolean));
     toolbar.append(picker);
   }
 
+  /* --- Over the WiFi or by ESP-NOW, next to Info. Only there while ESP-NOW Ring is on --- */
+  const routeIcon = make("i", { className: "icons" }), routeLabel = make("p", { className: "tab-label" });
+  const routeButton = make("button", { type: "button", className: "better-status", hidden: true }, routeIcon, routeLabel);
+  let route;
+  function drawRoute(ring) {
+    route = ring;
+    routeButton.style.display = ring ? "" : "none";
+    routeButton.hidden = !ring;
+    document.querySelector(".top .btnwrap")?.classList.toggle("better-eight", Boolean(ring));
+    if (!ring) return;
+    routeIcon.innerHTML = ICONS[ring.uses ? "ring" : "wifi"];
+    routeLabel.textContent = ring.uses ? "ESP" : "WiFi";
+    routeButton.title = ring.uses ? `Controlled by ESP-NOW through ${ring.through}. Change to WiFi` : "Controlled over the WiFi. Change to ESP-NOW";
+    routeButton.setAttribute("aria-label", routeButton.title);
+  }
+  routeButton.onclick = async () => {
+    const wanted = !route.uses, say = (title, content) => { const overlay = dialog(title, text(content), make("div", { className: "better-buttons" }, button("Close", () => overlay.remove()))); };
+    routeButton.disabled = true;
+    try {
+      await api(`route/${encodeURIComponent(id)}`, { ring: wanted });
+      if (!wanted && route.lost) { say("It is not on the WiFi", "It is controlled by ESP-NOW until it is on the WiFi again. Then it changes to WiFi by itself."); return; }
+      location.reload(); // the page keeps a connection of the other kind
+    } catch (error) { say(wanted ? "ESP-NOW is not possible now" : "Not changed", error.message); }
+    finally { routeButton.disabled = false; }
+  };
+
   /* --- The console and what is wrong, next to Info --- */
   const draw = (paths) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
   const ICONS = {
+    wifi: draw('<path d="M2.500 9.500a14 14 0 0 1 19 0M6 13.300a9 9 0 0 1 12 0M9.300 16.900a4 4 0 0 1 5.400 0M12 20v.1"/>'),
     console: draw('<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/>'),
     bolt: draw('<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>'),
     crash: draw('<path d="M12 5a5 5 0 0 0-5 5v5a5 5 0 0 0 10 0v-5a5 5 0 0 0-5-5zM12 10v9M8 5L6 3M16 5l2-2M7 12H3M21 12h-4M7 16l-3 2M17 16l3 2"/>'),
