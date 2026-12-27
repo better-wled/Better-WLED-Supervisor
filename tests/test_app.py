@@ -97,7 +97,8 @@ class AppTest(unittest.IsolatedAsyncioTestCase):
         pages = ("", "settings", "settings/wifi", "settings/sync", "settings/time", "settings/ui")
         for page in pages:
             text = await self.text(f"{self.desk}/{page}")
-            self.assertNotIn("settings.js", text)
+            self.assertEqual("settings.js" in text, page == "settings")  # only for its name
+            self.assertEqual('data-page="regular"' in text, page == "settings")
             self.assertNotIn("look.js", text)
             self.assertNotIn("#buttonNodes,", text)
         self.assertIn("Security", await self.text(f"{self.desk}/settings/sec"))

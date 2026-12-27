@@ -11,6 +11,7 @@
 
 import asyncio
 import collections
+import contextlib
 import functools
 import hashlib
 import html
@@ -124,6 +125,10 @@ def bundled(folder: pathlib.Path, file: str, base: str, device_id: str, ours: bo
     """A page of the bundled interface, and its ETag."""
     text = rewrite((folder / file).read_text(), base, device_id, file.endswith(".htm"),
                    file == "index.htm", file if ours else "")
+    if file == "settings.htm" and not ours:  # its name is the only setting here
+        root = base.removesuffix(f"/d/{device_id}")
+        text = re.sub(r"<head[^>]*>", lambda m: m[0] + f'<script src="{root}/settings.js?{SETTINGS_VERSION}" '
+                      f'data-root="{root}" data-id="{device_id}" data-page="regular"></script>', text, count=1, flags=re.I)
     return text, hashlib.sha256(text.encode()).hexdigest()[:16]
 
 
@@ -287,7 +292,77 @@ async def list_devices(request: web.Request) -> web.Response:
     ])
 
 
+STATE = {"json", "json/si", "json/state", "json/info"}
+# Not to be done twice, in case the first time did arrive: switch over, brighter, save a preset.
+RELATIVE = re.compile(rb'"t"|"[^"]*~[^"]*"|"rb"|"psave"|"pdel"|"playlist"')
+
+
 async def handle_device(request: web.Request) -> web.StreamResponse:
+    """A page or answer of a controller: over the WiFi or, when it does not answer there, over ESP-NOW Ring."""
+    device, ring = request.app["devices"].get(request.match_info["id"]), request.app["firmware"].ring
+    if device is None or not ring.on:
+        return await over_wifi(request)
+    if device.mac in ring.lost:
+        return await over_ring(request, device)
+    path = request.match_info["path"]
+    if not ring.ways(device.mac) or request.headers.get("Upgrade") or not (path in STATE or path in PAGES and request.method == "GET"):
+        return await over_wifi(request)
+    twice = request.method == "GET" or not RELATIVE.search(await request.read())
+    try:
+        async with asyncio.timeout(3 if path in STATE and twice else None):
+            response = await over_wifi(request)
+    except TimeoutError:
+        response = None
+    if response and not (response.status == 502 and twice):
+        return response
+    ring.lose(device.mac)
+    return await over_ring(request, device)
+
+
+async def over_ring(request: web.Request, device: Device) -> web.StreamResponse:
+    ring, path = request.app["firmware"].ring, request.match_info["path"]
+    ways = ring.ways(device.mac)
+    if not ways:
+        return problem(request, 502, f"{device.name} is not responding", "It is not on the WiFi, and no other controller hears it by ESP-NOW.")
+    headers = {"X-Better-Ring": quote(ways[0]["name"]), "Cache-Control": "no-store"}
+    info = ring.info(device.mac)
+    if path in STATE:
+        command = await request.read() if request.method == "POST" else b""
+        try:
+            if any(word in command for word in (b'"psave"', b'"pdel"')):
+                return web.json_response({"error": 1}, status=503, headers=headers)  # presets are saved over the WiFi
+            command = firmware.sync.loads(command) if command else {}
+            if path == "json/info":
+                return web.json_response(info, headers=headers)
+            for unused in ("v", "time"):
+                command.pop(unused, None)
+            state = await ring.ask(device.mac, command)
+        except firmware.ring.NoWay as err:
+            log.warning("%s: %s", device.name, err)
+            return web.json_response({"error": 1}, status=502, headers=headers)
+        except (AttributeError, ValueError):
+            return web.json_response({"error": 9}, status=400, headers=headers)
+        return web.json_response(state if path == "json/state" else {"state": state, "info": info}, headers=headers)
+    if request.method == "GET":
+        version = str(info.get("ver") or device._version)
+        folder = firmware.ui_folder(version)
+        if folder and path in PAGES and (path in ("", "settings", "liveview") or not path.endswith("edit") and not PAGES[path].endswith(".htm")):
+            file = PAGES[path]
+            text, _ = bundled(folder, file, f"{base_path(request)}/d/{device.id}", device.id, True)
+            return web.Response(text=text, content_type=CONTENT_TYPES[pathlib.Path(file).suffix], headers=headers)
+        if path in firmware.LOOK_FILES and (file := firmware.look_file(path)).exists():
+            return web.FileResponse(file, headers={"Cache-Control": "no-cache"})
+        kept = f"{path}?page={request.query['page']}" if request.query.get("page", "").isdecimal() else path
+        if (content := ring.stored(device.mac, kept)) is not None:
+            return web.Response(body=content, content_type="application/json", headers=headers)
+        if path == "presets.json" and (content := request.app["firmware"].sync.saved_file(device.mac, path)) is not None:
+            return web.Response(body=content, content_type="application/json", headers=headers)
+        if path.startswith("settings") or path in PAGES:
+            return problem(request, 503, "This needs the WiFi", f"{device.name} is not on the WiFi now. Until it is, ESP-NOW Ring only controls its lights.")
+    return web.Response(status=503, text="Not over ESP-NOW", headers=headers)
+
+
+async def over_wifi(request: web.Request) -> web.StreamResponse:
     app = request.app
     device = app["devices"].get(request.match_info["id"])
     if device is None:
@@ -405,8 +480,27 @@ async def proxy_websocket(request: web.Request, device: Device, path: str) -> we
     browser = web.WebSocketResponse(max_msg_size=0, heartbeat=30)
     await browser.prepare(request)
 
+    ring, waiting = request.app["firmware"].ring, []  # commands without an answer yet, and since when
+
+    async def rescue() -> None:
+        """A connection to a controller that lost its WiFi stays open for minutes, and swallows all commands."""
+        while not (waiting and time.monotonic() - waiting[0][0] > 2.5 and ring.ways(device.mac)):
+            await asyncio.sleep(0.25)
+        ring.lose(device.mac)
+        for _, command in waiting[-3:]:
+            if not RELATIVE.search(command.encode()):
+                with contextlib.suppress(firmware.ring.NoWay, ValueError, AttributeError):
+                    command = firmware.sync.loads(command.encode())
+                    command.pop("v", None)
+                    state = await ring.ask(device.mac, command)
+                    await browser.send_json({"state": state, "info": ring.info(device.mac)})
+
     async def forward(source, target) -> None:
         async for message in source:
+            if source is not browser:
+                waiting.clear()
+            elif message.type is WSMsgType.TEXT and '"v":true' in message.data:
+                waiting.append((time.monotonic(), message.data))
             if message.type is WSMsgType.TEXT:
                 await target.send_str(message.data)
                 if source is browser and changes_presets(message.data):
@@ -421,6 +515,7 @@ async def proxy_websocket(request: web.Request, device: Device, path: str) -> we
             tasks = [
                 asyncio.create_task(forward(browser, controller)),
                 asyncio.create_task(forward(controller, browser)),
+                *([asyncio.create_task(rescue())] if ring.on and device.mac in ring.members() else []),
             ]
             try:
                 await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)

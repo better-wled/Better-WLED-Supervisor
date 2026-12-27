@@ -148,6 +148,9 @@ String betterKeyIds(const char* quote) {
 }
 
 void betterTrustInit(AsyncWebServer& server) {
+#ifndef BETTER_TEST
+  betterRingInit(server);
+#endif
   server.on("/better/trust", HTTP_GET, [](AsyncWebServerRequest* request) {
     betterRandom(challenge);
     char id[sizeof(betterBlock.id)], home[sizeof(betterBlock.home)];

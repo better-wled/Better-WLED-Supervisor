@@ -233,6 +233,27 @@ For testing, tick **Keep GPIOs on in safe mode** under **Edit > Advanced** and u
 because of low voltage, it then ignores the voltage but still uses its LEDs, buttons and relay. It can freeze or lose
 settings, so untick it when you are done. After a crash, the GPIOs are always off.
 
+### ESP-NOW Ring: controllers with weak WiFi
+
+Tick **ESP-NOW Ring** under **Global options**, save, then choose **Reflash all**. From then on, your controllers look for
+each other by ESP-NOW, a direct radio link between them that does not use your router. If one does not answer over the WiFi,
+the app sends your commands through another one that hears it, across up to three others in between. WiFi stays on, and the
+controller keeps trying to connect to it. The status next to **Info** then says **Ring**, and the Firmware page shows through
+which one, and whom each hears. A new controller joins by itself with its first firmware.
+
+- **What works:** power, brightness, colours, effects, palettes, segments and applying presets.
+- **What needs the WiFi:** settings, saving presets, updates, the live preview and the console. Home Assistant's own WLED
+  integration does not know about the ring either, so its entities are still unavailable.
+- **At least one controller needs good WiFi**, and has to be near enough to the weak one, or to one in between.
+- **They have to use the same WiFi channel.** With several access points on different channels, only those on the same
+  one hear each other. A controller without WiFi looks for the others on channels 1 to 13. Set your access points to the same
+  2.4 GHz channel if it does not work.
+- A command can take a few seconds. While a controller tries the WiFi again, it may not hear the others.
+- Commands are signed with a key for each controller, so nobody else can send or repeat them, but they are not encrypted.
+- WiFi sleep is off while the ring is on, so a controller uses a little more power.
+- It is not used on controllers built with WLED's own ESP-NOW, for WLED remotes.
+- It cannot help a controller that keeps restarting. See above.
+
 ### Measure the voltage
 
 **Measure voltage** on the Firmware page takes about ten seconds, and works on the original ESP32 with Better WLED 1.21.0 or later.
@@ -256,8 +277,8 @@ Passwords are not in a backup, because the controller does not hand them over.
 
 ## The controllers in the dropdown
 
-To rename the controller you have open, choose **Rename this controller** in the dropdown. The name is only for this app:
-Home Assistant and the controller itself keep theirs. Leave it empty to use the original name again.
+To rename a controller, open its **Config** and choose **Edit Controller Name** under **This controller**. The name is only
+for this app: Home Assistant and the controller itself keep theirs. Leave it empty to use the original name again.
 
 On the Firmware page, under **Active Controllers**:
 

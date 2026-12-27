@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.26.0
+
+- New **ESP-NOW Ring** under **Global options**: controllers with weak WiFi can still be controlled. When one does not answer
+  over the WiFi, another controller passes your commands on to it directly. It is off until you tick it, and all controllers
+  need new firmware for it: choose **Reflash all** afterwards
+- **Rename this controller** moved from the dropdown to **Config**, under **This controller**, as **Edit Controller Name**
+
 ## 1.25.0
 
 - **Rename this controller** in the dropdown, also for controllers with the regular WLED and ones that are off

@@ -100,6 +100,7 @@ void betterSafeStart() {
 void betterSafeLoop() {
   betterVoltageLoop();
   betterLogLoop();
+  betterRingLoop();
   if (!counting) return;
   if (!running) { running = true; started = millis(); }
   if (millis() - started < LASTED) return;

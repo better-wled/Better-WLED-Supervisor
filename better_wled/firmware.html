@@ -46,6 +46,8 @@
 		<label>WiFi password: <input type="password" name="password" maxlength="64" autocomplete="new-password"></label><br>
 		<label>WiFi power: <select name="power"></select></label><br>
 		<label>DNS server for fixed addresses: <input type="text" name="dns" maxlength="15" placeholder="8.8.8.8" spellcheck="false"></label><br>
+		<label>ESP-NOW Ring: <input type="checkbox" name="ring"></label><br>
+		<i>Controllers with weak WiFi can still be controlled here. The others pass commands on to them directly, without the WiFi. All need new firmware for it.</i><br>
 		<div class="err" role="alert"></div>
 		<button type="submit">Save</button>
 		<div id="outdated" hidden><p class="warn"></p><button type="button">Reflash all</button></div>
@@ -423,6 +425,7 @@ function draw() {
     powers(wifi.power, "WLED's default (19.5 dBm)", state.defaults.power);
     wifi.ssid.value = state.wifi.ssid;
     wifi.dns.value = state.defaults.dns;
+    wifi.ring.checked = state.ring;
   }
 }
 
@@ -486,6 +489,9 @@ function row(device, job) {
   }
   const parts = [el("h3", { textContent: device.label || device.name }), el("p", { textContent: `${board}. ${status}` })];
   const { saved, config, home, testing, voltage } = device.configuration;
+  const { ring } = device, strength = (rssi) => rssi >= -65 ? "strong" : rssi >= -80 ? "medium" : "weak";
+  if (ring?.through && (ring.lost || !controller)) parts.push(el("p", { className: "warn", textContent: `No WiFi. It is controlled through ${ring.through} by ESP-NOW.` }));
+  else if (controller && ring?.hears) parts.push(el("p", { textContent: `ESP-NOW Ring: ${ring.hears.length ? `hears ${ring.hears.map((one) => `${one.name} (${one.hops ? "through others" : strength(one.rssi)})`).join(", ")}.` : "hears no other controller."}` }));
   if (safe) parts.push(el("p", { className: "warn", textContent: `It kept restarting because ${safe}. It now runs without its GPIOs, so the LEDs stay off. Restart tries again with the same settings.` }));
   else if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));
   else if (saved) parts.push(el("p", { textContent: `Configuration saved ${new Date(saved * 1000).toLocaleString()}.` }));
@@ -779,7 +785,7 @@ wifi.onsubmit = async (event) => {
   event.preventDefault();
   const alert = wifi.querySelector("[role=alert]");
   alert.textContent = "";
-  try { await during(event.submitter, () => send("wifi", null, { ssid: wifi.ssid.value, password: wifi.password.value, power: wifi.power.value, dns: wifi.dns.value.trim() })); } catch (error) { alert.textContent = error.message; return; }
+  try { await during(event.submitter, () => send("wifi", null, { ssid: wifi.ssid.value, password: wifi.password.value, power: wifi.power.value, dns: wifi.dns.value.trim(), ring: wifi.ring.checked })); } catch (error) { alert.textContent = error.message; return; }
   delete wifi.dataset.dirty;
   wifi.password.value = "";
   await load();

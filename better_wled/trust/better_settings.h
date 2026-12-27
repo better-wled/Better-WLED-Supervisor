@@ -26,6 +26,8 @@ struct __attribute__((packed)) BetterSettings {
   uint8_t keyCount;
   uint8_t keys[BETTER_MAX_KEYS][BETTER_KEY_SIZE];
   char keyIds[BETTER_MAX_KEYS][17];
+  uint8_t ringGroup[4];   // ESP-NOW Ring: which controllers belong together
+  uint8_t ringKey[16];    // and the key of this one; all 0: off
   uint8_t laptop;         // 1: allow laptop mode, see betterLaptopStart. 2: a safe start for low voltage keeps the pins. 3: both
 };
 
@@ -60,6 +62,11 @@ void betterLogLoop();
 void betterLog(const char* line);
 void betterLogSaw(const uint8_t* data, size_t size);  // on the serial port
 void betterLogError(uint8_t code);  // one of WLED's
+
+// better_ring.cpp: control over ESP-NOW without WiFi. WLED stops and starts it with its WiFi.
+void betterRingStop();
+void betterRingStart();
+void betterRingLoop();
 
 // better_voltage.cpp: false if this chip cannot do it.
 bool betterVoltageStart();

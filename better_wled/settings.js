@@ -41,6 +41,34 @@
     window.showToast(text, error);
   }
 
+  /* Its name in the dropdown. */
+  function nameButton() {
+    const name = make("input", { type: "text", maxLength: 32, autocomplete: "off", ariaLabel: "Name" });
+    const alert = make("p", { role: "alert" });
+    const cancel = make("button", { type: "button", textContent: "Cancel", onclick: () => close() });
+    const form = make("form", { className: "better-name", hidden: true }, name,
+      make("p", {}, make("i", { textContent: "Only for this app. Leave it empty to use its original name again." })), alert,
+      make("button", { type: "submit", textContent: "Save" }), cancel);
+    const open = make("button", { type: "button", textContent: "Edit Controller Name", onclick: async () => {
+      alert.textContent = "";
+      const devices = await fetch(`${root}/devices`).then((r) => r.json()).catch(() => []);
+      name.value = devices.find((device) => device.id === id)?.name ?? "";
+      open.style.display = "none";
+      form.hidden = false;
+      name.select();
+    } });
+    const close = () => { form.hidden = true; open.style.display = ""; open.focus(); };
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      alert.textContent = "";
+      try { await send(`firmware/rename/${encodeURIComponent(id)}`, { name: name.value }); } catch (error) { alert.textContent = error.message; return; }
+      close();
+      open.textContent = "Name saved";
+      setTimeout(() => { open.textContent = "Edit Controller Name"; }, 2500);
+    };
+    return make("div", {}, open, form);
+  }
+
   const pages = {
     settings() {
       const buttons = [...document.querySelectorAll("body > button")];
@@ -52,8 +80,11 @@
       back.after(make("h3", { textContent: "Better WLED", className: "better-heading" }), make("i", { textContent: "The same for all your controllers" }),
         ...[find("ui")].filter(Boolean),
         go("Date and Time", `${root}/d/${id}/settings/time?all`), go("Devices & Firmware", `${root}/firmware/`),
-        make("h3", { textContent: "This controller", className: "better-heading" }));
+        make("h3", { textContent: "This controller", className: "better-heading" }), nameButton());
     },
+
+    /* A controller with the regular WLED. */
+    regular() { document.querySelector("body > button")?.after(nameButton()); },
 
     wifi() {
       const edit = make("p", {}, link("Change them in Better WLED", `${root}/firmware/#edit=${id}`));
@@ -153,10 +184,10 @@
   }
 
   /* When the page has its values: they come as a script. Until then, do not show what is about to be hidden. */
-  const wait = make("style", { textContent: "body { visibility: hidden; } .better-heading { margin: 24px 0 4px; } " + (page === "settings" ? "body { height: auto !important; padding: 24px 0 40px; } " : "body { padding-bottom: 24px; } ") + "[inert] input, [inert] select { color: #999; background: #2a2a2a; } " + '.better-spin::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: 8px; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: better-turn .8s linear infinite; } @keyframes better-turn { to { transform: rotate(1turn); } }' });
+  const wait = make("style", { textContent: "body { visibility: hidden; } .better-heading { margin: 24px 0 4px; } " + (page === "settings" || page === "regular" ? "body { height: auto !important; padding: 24px 0 40px; } " : "body { padding-bottom: 24px; } ") + "[inert] input, [inert] select { color: #999; background: #2a2a2a; } " + '.better-spin::before { content: ""; display: inline-block; width: .7em; height: .7em; margin-right: 8px; border: 2px solid; border-right-color: transparent; border-radius: 50%; animation: better-turn .8s linear infinite; } @keyframes better-turn { to { transform: rotate(1turn); } }' });
   document.head.append(wait);
   const start = () => { if (start.done) return; start.done = true; try { pages[page]?.(); } finally { wait.textContent = wait.textContent.replace(/^body.*?}/, ""); } };
-  if (page === "settings") document.addEventListener("DOMContentLoaded", start);
+  if (page === "settings" || page === "regular") document.addEventListener("DOMContentLoaded", start);
   else {
     document.addEventListener("load", (event) => { if (/s\.js\?p=/.test(event.target.src)) setTimeout(start); }, true); // after WLED's own work
     setTimeout(() => { wait.textContent = wait.textContent.replace(/^body.*?}/, ""); }, 8000);

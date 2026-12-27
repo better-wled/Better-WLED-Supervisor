@@ -42,6 +42,7 @@ import home
 import image
 import layouts
 import pages
+import ring
 import sync
 import trust
 import usermods
@@ -63,7 +64,7 @@ OWN_BUILD = ORIGIN.removeprefix("https://github.com/").lower()
 # The version of what Better WLED adds to WLED's firmware, apart from WLED's own version. Raise it to
 # the app's new version when that part changes: controllers are then offered an update. Changes to the
 # app alone leave it as it is. tests/test_firmware.py notices when it was forgotten.
-BETTER_VERSION = "1.23.0"
+BETTER_VERSION = "1.26.0"
 KEEP_BACKUPS = 1  # of each controller
 CHECK_EVERY = 3600
 FREE_SPACE = 5 * 1024**3
@@ -287,6 +288,9 @@ DEFAULTS = (
     ("wled00/wled.cpp", r"(\n  Serial\.begin\(115200\);\n)(?:  betterLaptopStart\(\);\n)?", r"\1  betterLaptopStart();\n"),
     # One that keeps restarting starts without its pins; this notes that it has been running well.
     ("wled00/wled.cpp", r"(\nvoid WLED::loop\(\)\s*\{\n)(?:  betterSafeLoop\(\);\n)?", r"\1  betterSafeLoop();\n"),
+    # ESP-NOW Ring follows the WiFi. On an ESP32, setting that up anew takes ESP-NOW down.
+    ("wled00/wled.cpp", r"(\nvoid WLED::initConnection\(\)\s*\{\n)(?:  betterRingStop\(\);\n)?", r"\1  betterRingStop();\n"),
+    ("wled00/wled.cpp", r"(?:  betterRingStart\(\);\n)?(\}\n\nvoid WLED::initInterfaces\(\))", r"  betterRingStart();\n\1"),
     ("wled00/pin_manager.cpp", r'#include "pin_manager.h"\n(?:#include "better_settings.h"\n)?',
      '#include "pin_manager.h"\n#include "better_settings.h"\n'),
     ("wled00/pin_manager.cpp",
@@ -479,7 +483,7 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
-                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [], "labels": [],
+                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [], "labels": [], "ring": {"on": False, "key": secrets.token_hex(32)},
                      "added": [], "hidden": [], "cleared": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data["welcomed"] = True  # from before there was a welcome
@@ -497,6 +501,7 @@ class Firmware:
         self.running: asyncio.Task | None = None
         self.check_error = ""
         self.checked = float("-inf")
+        self.ring = ring.Ring(app, self, DATA / "cache/ring")
         self.taken: dict[str, dict] = {}  # configurations read for the new device form, by a random name
         self.integrating = asyncio.Lock()
         self.locating: dict[str, asyncio.Task] = {}  # by device
@@ -915,6 +920,7 @@ class Firmware:
             return image.block(
                 wifi=self.wifi(device), device={**device, "power": power}, device_id=device_id, home=self.sync.home(),
                 keys=[(trust.der(key), trust.key_id(key)) for key in self.trusted()],
+                ring=self.ring.settings(device_id, device),
             )
         except image.BadImage as err:
             raise Failed(str(err)) from None
@@ -1073,6 +1079,10 @@ class Firmware:
 
     def set_global(self, body: dict) -> None:
         old, before = self.data["wifi"], self.data["defaults"]
+        if (wanted := body.get("ring", self.ring.on) is True) != self.ring.on:
+            clean_wifi(body, old)  # nothing changes if that is refused
+            self.data["ring"]["on"] = wanted
+            self.mark("ring", lambda device: not device.get("espnow"))
         dns = clean_network({"ip": "10.0.0.2", "gateway": "10.0.0.1", "dns": body.get("dns")})["dns"]
         defaults = {"power": clean_power(body.get("power")), "dns": dns if body.get("dns") else ""}
         self.data["wifi"], self.data["defaults"] = clean_wifi(body, old), defaults
@@ -1254,6 +1264,7 @@ class Firmware:
             public["wifi"] = {"ssid": device["wifi"]["ssid"]}
             public["controller"] = controller
             public["unsent"] = self.data["unsent"].get(device_id, {}).get("kinds", [])
+            public["ring"] = self.ring.public(device["mac"])
             public["label"] = label(self.data["labels"], device["mac"], "") if device["mac"] else ""
             public["has_pin"] = device["mac"] in self.data["pins"]
             saved = self.sync.store.index(device_id)
@@ -1281,7 +1292,7 @@ class Firmware:
             "welcome": not self.data["welcomed"],
             "check_error": self.check_error,
             "preparing": self.preparing.removeprefix("v"),
-            "defaults": self.data["defaults"],
+            "defaults": self.data["defaults"], "ring": self.ring.on,
             "wifi": {"ssid": self.data["wifi"]["ssid"], "set": bool(self.data["wifi"]["password"])},
             "devices": sorted(devices, key=lambda device: device["name"].lower()),
             "controllers": [c for c in controllers if c["mac"] not in linked and not self.app["devices"][c["id"]].hidden],
@@ -2554,7 +2565,8 @@ def setup(app: web.Application, refresh_devices) -> None:
         await firmware.sync.detect()
         serving = firmware.sync.serve(app)
         await anext(serving)
-        tasks = [asyncio.create_task(firmware.work()), asyncio.create_task(firmware.check_regularly())]
+        tasks = [asyncio.create_task(firmware.work()), asyncio.create_task(firmware.check_regularly()),
+                 asyncio.create_task(firmware.ring.watch())]
         yield
         tasks += firmware.locating.values()
         for task in tasks:

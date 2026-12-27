@@ -329,6 +329,12 @@ class Sync:
                 self.status[mac]["config"] = "home"
             return True
 
+    def saved_file(self, mac: str, name: str) -> bytes | None:
+        """One of the files that are kept for a controller."""
+        device_id = next((i for i, d in self.firmware.data["devices"].items() if mac and d["mac"] == mac), None)
+        about = ((self.store.index(device_id) if device_id else None) or {"files": {}})["files"].get(name)
+        return self.store.file(device_id, about["sha"]) if about else None
+
     def without_pins(self, device_id: str) -> None:
         """Take out the settings of a device that its board may crash on: LEDs, buttons and so on, and usermods."""
         if index := self.store.index(device_id):

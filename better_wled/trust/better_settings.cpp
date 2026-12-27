@@ -3,7 +3,7 @@
 
 // Only the app writes here, after compiling. Nothing in this file may use the block's values directly, or
 // the compiler would build in the empty ones.
-const BetterSettings betterBlock __attribute__((used)) PROGMEM = {"BetterWLED-SETTINGS-2"};
+const BetterSettings betterBlock __attribute__((used)) PROGMEM = {"BetterWLED-SETTINGS-3"};
 
 void __attribute__((noinline)) betterRead(void* out, const void* value, size_t size) {
   asm volatile("" : "+r"(value));  // hides from the compiler where this comes from

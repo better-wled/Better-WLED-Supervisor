@@ -3,6 +3,7 @@ class AsyncWebServer;
 class AsyncWebServerRequest;
 
 void betterTrustInit(AsyncWebServer& server);
+void betterRingInit(AsyncWebServer& server);  // better_ring.cpp
 
 // SHA-256, one at a time, and whether a signature of the result is from a trusted key.
 void betterHashBegin();

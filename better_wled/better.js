@@ -61,7 +61,7 @@
     started = devices.find((device) => device.id === id)?.started;
     drawStatus();
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
-    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), ...(devices.some((device) => device.id === id) ? [new Option("Rename this controller", "=")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
+    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
     select.value = devices.some((device) => device.id === id) ? id : "";
     label.textContent = select.selectedOptions[0].text;
@@ -69,29 +69,12 @@
   }
   select.onchange = () => {
     if (select.value === "!") { select.value = id; ask(true); return; }
-    if (select.value === "=") { select.value = id; rename(); return; }
     if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
     if (!select.value) return;
     localStorage.setItem(SELECTED, select.value);
     label.textContent = select.selectedOptions[0].text;
     location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
   };
-
-  function rename() {
-    const name = make("input", { value: select.selectedOptions[0].text, maxLength: 32, autocomplete: "off" });
-    const alert = make("p", { role: "alert" });
-    const form = make("form", {}, make("label", {}, "Name", name), text("Only for this app, so the controller does not restart. Leave it empty to use its original name again."), alert,
-      make("div", { className: "better-buttons" }, make("button", { className: "btn", type: "submit", textContent: "Save" }), button("Cancel", () => overlay.remove())));
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      alert.textContent = "";
-      try { await api(`rename/${encodeURIComponent(id)}`, { name: name.value }); } catch (error) { alert.textContent = error.message; return; }
-      overlay.remove();
-      await list();
-    };
-    const overlay = dialog("Rename this controller", form);
-    name.select();
-  }
 
   /* Power, Peek, Timer, Sync, Advanced Mode, Info, the console, Config, and the controllers. */
   function arrange(toolbar) {
@@ -114,6 +97,7 @@
     file: draw('<path d="M6 3h8l4 4v14H6zM14 3v4h4M10 12l4 5M14 12l-4 5"/>'),
     restart: draw('<path d="M19 12a7 7 0 1 1-2-5M19 4v4h-4"/>'),
     plug: draw('<path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"/>'),
+    ring: draw('<circle cx="12" cy="5" r="2.5"/><circle cx="5" cy="17" r="2.5"/><circle cx="19" cy="17" r="2.5"/><path d="M10.700 7.200L6.300 14.800M13.300 7.200L17.700 14.800M7.500 17h9"/>'),
     leds: draw('<path d="M9 18h6M10 21h4M8 14a6 6 0 1 1 8 0l-1 2H9z"/>'),
     heat: draw('<path d="M10 14V5a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0zM12 9v8"/>'),
     unknown: draw('<path d="M12 5v9M12 18.5v.5"/>'),
@@ -140,12 +124,13 @@
   const statusLabel = make("p", { className: "tab-label" });
   const statusIcon = make("i", { className: "icons" });
   const statusButton = make("button", { type: "button", className: "better-status", onclick: openConsole }, statusIcon, statusLabel);
-  const now = { boot: 0, next: 0, lines: [], codes: new Set(), said: new Map(), reset: "", config: "", up: 0, at: 0, old: false, away: false };
+  const now = { boot: 0, next: 0, lines: [], codes: new Set(), said: new Map(), reset: "", config: "", up: 0, at: 0, old: false, away: false, ring: "" };
   let view; // while the console is open
 
   function issues() {
     const found = new Map(), codes = new Set(now.codes), config = now.config || started;
     const add = (issue) => found.set(issue.id, issue);
+    if (now.ring) add({ id: "ring", icon: "ring", colour: "#1b5fa8", text: "Ring", why: `No WiFi. Its lights are controlled through ${now.ring} by ESP-NOW. Settings and saving presets need the WiFi.` });
     const noLeds = typeof lastinfo === "object" && lastinfo?.leds?.count === 0;
     if (noLeds && codes.delete(8) && !["laptop", "voltage", "crash"].includes(config)) add(NO_LEDS);
     for (const known of KNOWN) {
@@ -181,7 +166,7 @@
       return make("p", { className: "better-issue" }, name, issue.why);
     }));
     const info = typeof lastinfo === "object" && lastinfo || {}, minutes = Math.floor((now.up + Date.now() - now.at) / 60000);
-    view.about.textContent = now.away ? "It is not responding." : [
+    view.about.textContent = now.ring ? "" : now.away ? "It is not responding." : [
       now.up && `On for ${minutes >= 1440 ? `${Math.floor(minutes / 1440)} days` : minutes >= 60 ? `${Math.floor(minutes / 60)} h ${minutes % 60} min` : `${minutes} min`}.`,
       info.wifi && `WiFi signal ${info.wifi.signal}%.`,
       info.leds?.pwr > 0 && `LEDs about ${info.leds.pwr} mA. WLED calculates that from their colours; it is not measured.`,
@@ -207,6 +192,8 @@
   async function listen() {
     try {
       const response = await fetch(`${root}/d/${encodeURIComponent(id)}/better/log?after=${now.next}`, { cache: "no-store" });
+      now.ring = decodeURIComponent(response.headers.get("X-Better-Ring") || "");
+      if (now.ring) { now.away = false; return; }
       if (response.status === 502) throw new Error();
       const text = response.ok ? await response.text() : "", end = text.indexOf("\n");
       let about;

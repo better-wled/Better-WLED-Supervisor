@@ -10,9 +10,9 @@ import ipaddress
 import struct
 import zlib
 
-MARK = b"BetterWLED-SETTINGS-2".ljust(32, b"\0")
-# mark, filled, ssid, password, name, hostname, hotspot password, 4 addresses, power, id, home, port, keys, key ids, laptop
-LAYOUT = struct.Struct("<32sB33s65s33s33s65s4s4s4s4sb33s65sHB182s34sB")
+MARK = b"BetterWLED-SETTINGS-3".ljust(32, b"\0")
+# mark, filled, ssid, password, name, hostname, hotspot password, 4 addresses, power, id, home, port, keys, key ids, ring, laptop
+LAYOUT = struct.Struct("<32sB33s65s33s33s65s4s4s4s4sb33s65sHB182s34s4s16sB")
 ESP8266_CRC = 4096 + 16  # where the ESP8266's bootloader finds the size and checksum of the firmware
 
 
@@ -21,9 +21,10 @@ class BadImage(Exception):
 
 
 def block(
-    *, wifi: dict, device: dict, device_id: str, home: tuple[str, int | None], keys: list[tuple[bytes, str]]
+    *, wifi: dict, device: dict, device_id: str, home: tuple[str, int | None], keys: list[tuple[bytes, str]],
+    ring: tuple[bytes, bytes] = (b"", b""),
 ) -> bytes:
-    """keys: each public key as DER, and its id."""
+    """keys: each public key as DER, and its id. ring: the group and key for ESP-NOW Ring, if it is on."""
     values = [wifi["ssid"], wifi["password"], device["name"], device["hostname"], device["ap_password"]]
     host, port = home
     encoded = [value.encode() for value in (*values, device_id, host)]
@@ -37,6 +38,7 @@ def block(
     return LAYOUT.pack(
         MARK, 1, *encoded[:5], *addresses, device.get("power") or 0, *encoded[5:], port or 0, len(keys),
         b"".join(der for der, _ in keys), b"".join(name.encode() + b"\0" for _, name in keys),
+        *ring,
         2 if device.get("keep_gpio") else 0,
     )
 
