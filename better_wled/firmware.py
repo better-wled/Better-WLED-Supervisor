@@ -40,6 +40,7 @@ from aiohttp import web
 
 import home
 import image
+import layouts
 import pages
 import sync
 import trust
@@ -197,6 +198,11 @@ def clean_device(data: dict, old: dict) -> dict:
     if not name:
         raise Invalid("Enter a name.")
     board = data.get("board") or ""
+    layout = data.get("layout") or ""
+    if layout:
+        if layout not in layouts.LAYOUTS:
+            raise Invalid("Choose a board.")
+        board = layouts.LAYOUTS[layout]["board"]
     if not isinstance(board, str) or not re.fullmatch(r"\w+", board):
         raise Invalid("Choose a board.")
     hostname = text(data, "hostname", "Network address", 1, 32).lower()
@@ -224,6 +230,7 @@ def clean_device(data: dict, old: dict) -> dict:
     return {
         "name": name,
         "board": board,
+        "layout": layout,
         "hostname": hostname,
         **clean_network(data),
         "ap_password": ap_password,
@@ -929,18 +936,28 @@ class Firmware:
             settings["wifi"] = {**settings["wifi"], "txpwr": device["power"]}
         self.sync.store.save(device_id, device["mac"], {**taken["files"], "cfg.json": sync.shared_settings(settings)})
 
-    async def apply(self, old: dict, device: dict, pin: str) -> None:
-        """Bring changed values to a controller that is running. It restarts with them."""
+    async def apply(self, old: dict, device: dict, pin: str, pins: dict | None = None) -> bool:
+        """Bring changed values to a controller that is running. It restarts with them.
+
+        pins: the settings of a board layout. True if the controller has them now.
+        """
         controller = next((c for c in await self.controllers() if device["mac"] and c["mac"] == device["mac"]), None)
         if not controller or not controller["ours"]:
-            return
+            return False
         change: dict = {}
+        if pins:
+            async with self.sync.lock:
+                answer = await self.ask_trust(controller["host"])
+            if (answer or {}).get("config") in sync.WITHOUT_PINS:
+                pins = None  # it saves nothing now, so it gets them from here when it starts again
+            else:
+                change = {key: {**value} for key, value in pins.items()}
         if device["name"] != old["name"]:
             change.setdefault("id", {})["name"] = device["name"]
         if device["hostname"] != old["hostname"]:
             change.setdefault("id", {})["mdns"] = device["hostname"] or "x"
         if (power := device["power"]) != old.get("power", 0):
-            change["wifi"] = {"txpwr": power or self.data["defaults"]["power"] or POWERS[0]}
+            change.setdefault("wifi", {})["txpwr"] = power or self.data["defaults"]["power"] or POWERS[0]
         network = ("ip", "gateway", "subnet")
         moved = any(device[key] != old.get(key, "") for key in network)
         if moved or device["wifi"] != old["wifi"]:
@@ -952,12 +969,12 @@ class Firmware:
                     ip=parts["ip"], gw=parts["gateway"], sn=parts["subnet"] if device["ip"] else [255, 255, 255, 0])
         if device["dns"] and device["dns"] != old.get("dns", ""):
             change.setdefault("nw", {})["dns"] = [int(part) for part in device["dns"].split(".")]
-        if not change:
-            return
-        host = controller["host"]
-        await self.unlock(host, device["mac"], pin)
-        await self.configure(host, change)
-        await self.restart(host)
+        if change:
+            host = controller["host"]
+            await self.unlock(host, device["mac"], pin)
+            await self.configure(host, change)
+            await self.restart(host)
+        return bool(pins)
 
     async def configure(self, host: str, change: dict) -> None:
         """Change some of a controller's settings. Its PIN must have been entered."""
@@ -1180,7 +1197,7 @@ class Firmware:
             public["has_pin"] = device["mac"] in self.data["pins"]
             saved = self.sync.store.index(device_id)
             public["configuration"] = {
-                "saved": saved and saved["saved"], "asked": self.sync.asked.get(device_id, 0), **self.sync.status.get(device["mac"], {}),
+                "saved": saved and saved["saved"], "outputs": self.sync.saved_outputs(device_id), "asked": self.sync.asked.get(device_id, 0), **self.sync.status.get(device["mac"], {}),
             }
             public["image"] = image and {
                 "version": image["version"], "better": image.get("better", ""), "chip": image["chip"],
@@ -1198,6 +1215,7 @@ class Firmware:
             "version": tag.removeprefix("v"),
             "better": BETTER_VERSION,
             "boards": release.get("boards", []),
+            "layouts": layouts.public(),
             "check_error": self.check_error,
             "preparing": self.preparing.removeprefix("v"),
             "defaults": self.data["defaults"],
@@ -2260,6 +2278,7 @@ async def change(request: web.Request) -> web.Response:
                 raise Invalid("Another device already has this name.")
             if device["ip"] and any(d.get("ip") == device["ip"] for i, d in devices.items() if i != device_id):
                 raise Invalid("Another device already has this static IP.")
+            pins = layouts.settings(device["layout"]) if device["layout"] and body.get("pins") is True else None
             if device_id and body.get("usb") is not True:
                 try:
                     if (pin := body.get("new_pin")) is not None:
@@ -2269,7 +2288,8 @@ async def change(request: web.Request) -> web.Response:
                         await firmware.unlock(controller["host"], device["mac"], str(body.get("pin") or ""))
                         await firmware.set_pin(controller, str(pin))
                         body["pin"] = ""  # it is open now, and the old one is no longer right
-                    await firmware.apply(devices[device_id], device, str(body.get("pin") or ""))
+                    if await firmware.apply(devices[device_id], device, str(body.get("pin") or ""), pins):
+                        pins = None
                 except PinNeeded:
                     raise
                 except NETWORK_ERRORS as err:
@@ -2280,6 +2300,10 @@ async def change(request: web.Request) -> web.Response:
             if taken:
                 await asyncio.to_thread(firmware.give, taken, device_id, device)
             devices[device_id] = device
+            if pins:
+                firmware.sync.with_pins(device_id, device, pins)
+                if firmware.sync.status.get(device["mac"], {}).get("config") in sync.WITHOUT_PINS and body.get("usb") is not True:
+                    await firmware.recover(device_id, False)
         elif action == "delete" and device_id:
             await firmware.cancel(device_id)
             firmware.jobs = [

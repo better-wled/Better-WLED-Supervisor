@@ -20,6 +20,17 @@ network and at which IP address, from DHCP or fixed. The app then adds it, so th
 dropdown and in Home Assistant's WLED integration. Without a copied configuration, set up its LEDs under
 **Config > LED & Hardware**. Until then, it uses no pins at all.
 
+### QuinLED boards
+
+Under **Board**, choose your QuinLED board to have its LED, button, relay and IR pins filled in, with the brightness limit
+of QuinLED's own firmware. Then only set the type and number of your LEDs under **Config > LED & Hardware**. For a device
+you already have, choose **Edit**; the app asks before it replaces LED settings.
+
+- Outputs Q1 to Q4 of the V3 boards, Ethernet, the temperature sensor and the microphone are not set up.
+- The Dig-Next-2 is not in the list, because its outputs need a usermod that is not part of WLED.
+- The Dig-Uno V3, Dig-Quad V3 and Dig-Octa use GPIO 1 or 3 for LEDs. Those are also the USB serial port, so the serial
+  console may show nothing once the board has started.
+
 USB needs Chrome or Edge on a computer, and Home Assistant opened with https. If that is not possible,
 start blank or copy from a WLED, choose **Install**, download the file and install it with
 [web.esphome.io](https://web.esphome.io).

@@ -331,6 +331,18 @@ class Sync:
             settings.pop("um", None)
             self.store.save(device_id, index["mac"], {**files, "cfg.json": dumps(settings)})
 
+    def with_pins(self, device_id: str, device: dict, pins: dict) -> None:
+        """Set up the LEDs, buttons and relay of a board with a known layout, before the device starts with them."""
+        index = self.store.index(device_id)
+        files = {name: self.store.file(device_id, about["sha"]) for name, about in index["files"].items()} if index else {}
+        settings = loads(files["cfg.json"], exact=True) if "cfg.json" in files else {"id": {"name": device["name"], "mdns": device["hostname"] or "x"}}
+        settings = {**settings, **pins, "wifi": {**settings.get("wifi", {}), **pins["wifi"]}}
+        self.store.save(device_id, device["mac"], {**files, "cfg.json": dumps(settings)})
+
+    def saved_outputs(self, device_id: str) -> int:
+        about = ((self.store.index(device_id) or {}).get("files") or {}).get("cfg.json")
+        return len(outputs(self.store.file(device_id, about["sha"]))) if about else 0
+
     async def confirm(self, host: str, revision: str) -> None:
         """Tell the controller that what it has is what is saved here."""
         answer = await self.firmware.ask_trust(host)

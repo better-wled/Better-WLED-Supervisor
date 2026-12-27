@@ -31,6 +31,7 @@ on the Firmware page.
 - **New device:** plug it into your computer and choose **Connect**. If it runs WLED already, its
   configuration is copied. Or copy one from another WLED, or start blank. Check the form, choose
   **Install**, and it connects to your Wi-Fi by itself.
+- **QuinLED boards:** choose yours, and its pins are filled in.
 - **Ready-made firmware:** GitHub builds it for every board, with nothing private in it. The app downloads it
   and adds your Wi-Fi, names and keys on your own Home Assistant machine, so an install takes about a minute.
 - **Updates:** when WLED releases a new version, the app offers it and sends it to the controller over the

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.20.0
+
+- Choose a **QuinLED** board under **Board**, and its LED, button, relay and IR pins are filled in: Dig-Uno, Dig-Quad,
+  Dig-Octa, Dig2Go and An-Penta. This also works with **Edit** for a device you already have; it asks before it replaces
+  LED settings
+- Your controllers do not need an update: the pins are kept in Home Assistant, and the firmware stays the same
+
 ## 1.19.1
 
 - **Error 8: Effect RAM depleted!** no longer appears when a controller has no LEDs to control. WLED reports that as full

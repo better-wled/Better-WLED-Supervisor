@@ -20,6 +20,7 @@ import test_firmware  # noqa: E402
 from test_firmware import WIFI, device, quick_sleep  # noqa: E402
 import firmware  # noqa: E402
 import image  # noqa: E402
+import layouts  # noqa: E402
 import sync  # noqa: E402
 import trust  # noqa: E402
 from test_trust import compile_device, with_settings  # noqa: E402
@@ -340,6 +341,57 @@ class SyncTest(test_firmware.Base):
         saved = json.loads(self.sync.store.file("one", index["files"]["cfg.json"]["sha"]))
         self.assertEqual((saved, set(index["files"])), ({"id": {"name": "Desk"}, "hw": {"led": {"ins": []}}}, {"cfg.json", "presets.json"}))
         self.assertIn(b'{"rb": true}', [r[2] for r in self.wled.requests if r[0] == "POST /json/state"])
+
+    def saved(self, device_id="one"):
+        index = self.sync.store.index(device_id)
+        return json.loads(self.sync.store.file(device_id, index["files"]["cfg.json"]["sha"]))
+
+    def test_layouts(self):
+        for key, about in layouts.LAYOUTS.items():
+            with self.subTest(key):
+                hardware = layouts.settings(key)["hw"]
+                pins = [pin for output in hardware["led"]["ins"] for pin in output["pin"]]
+                pins += [pin for button in hardware["btn"]["ins"] for pin in button["pin"]]
+                pins += [hardware[part]["pin"] for part in ("relay", "ir") if hardware[part]["pin"] >= 0]
+                self.assertEqual(len(pins), len(set(pins)))
+                self.assertFalse(set(pins) & set(range(6, 12)) if about["chip"] == "ESP32" else set(pins) - set(range(22)))  # its memory
+                self.assertEqual(hardware["led"]["total"], sum(output["len"] for output in hardware["led"]["ins"]))
+                self.assertEqual(firmware.clean_device({"name": "x", "layout": key}, {})["board"], about["board"])
+
+    async def test_board_with_a_layout(self):
+        # A new device has its pins before it starts for the first time.
+        await self.post("wifi", WIFI)
+        new = await self.post("save", {"name": "Uno", "layout": "dig_uno_v3", "pins": True, "mac": "0011223344ff", "usb": True})
+        self.assertEqual([output["pin"] for output in self.saved(new)["hw"]["led"]["ins"]], [[16], [3]])
+        self.assertEqual(self.saved(new)["id"]["name"], "Uno")
+        [about] = [d for d in (await self.state())["devices"] if d["id"] == new]
+        self.assertEqual((about["board"], about["layout"], about["configuration"]["outputs"]), ("esp32dev", "dig_uno_v3", 2))
+        # Without being asked to, saving a device does not touch its LEDs. Its other settings always stay.
+        self.put({"cfg.json": sync.dumps({**LEDS, "um": {"x": 1}}), "presets.json": b"{}"})
+        body = device(mac="aabbccddeeff", layout="dig_quad_v3", usb=True)
+        await self.post("save/one", body)
+        self.assertEqual(self.saved()["hw"], LEDS["hw"])
+        await self.post("save/one", {**body, "pins": True})
+        self.assertEqual((len(self.saved()["hw"]["led"]["ins"]), self.saved()["um"]), (4, {"x": 1}))
+        self.assertIn("presets.json", self.sync.store.index("one")["files"])
+        await self.post("save", {"name": "Bad", "layout": "nothing"}, 400)
+
+    async def test_layout_for_a_controller_that_is_on(self):
+        self.put({"cfg.json": sync.shared_settings(LEDS)})
+        self.enterContext(unittest.mock.patch.object(firmware.asyncio, "sleep", quick_sleep))
+        body = device(mac="aabbccddeeff", layout="dig_uno_v3", pins=True)
+        # Without its pins it saves nothing, so it gets them from here when it starts again.
+        self.ours(started="voltage")
+        self.sync.status["aabbccddeeff"] = {"config": "voltage"}
+        await self.post("save/one", body)
+        self.assertEqual(len(self.saved()["hw"]["led"]["ins"]), 2)
+        posts = [r[0] for r in self.wled.requests if r[0].startswith("POST")]
+        self.assertNotIn("POST /json/cfg", posts)
+        self.assertIn("POST /json/state", posts)
+        # Otherwise it takes them now.
+        self.ours(started="home")
+        await self.post("save/one", {**body, "layout": "dig_quad_v3"})
+        self.assertEqual([output["pin"] for output in self.wled.config["hw"]["led"]["ins"]], [[16], [3], [1], [4]])
 
     async def test_laptop_mode_does_not_empty_what_is_saved(self):
         for started in ("laptop", "voltage", "crash"):

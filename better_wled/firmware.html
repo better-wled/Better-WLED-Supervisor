@@ -392,9 +392,11 @@ function consoleOf(id) {
   return consoles.get(id);
 }
 
+/* In the list of boards, one with a known layout has its id after a colon. */
+const layoutOf = (value) => state.layouts.find((layout) => value === `:${layout.id}`);
 function row(device, job) {
   const { id, controller, image } = device;
-  const board = state.boards.find((b) => b.id === device.board)?.release || device.board;
+  const board = layoutOf(`:${device.layout}`)?.name || state.boards.find((b) => b.id === device.board)?.release || device.board;
   const working = job && busy(job);
   const button = (text, action, body) => { const b = el("button", { type: "button", textContent: text }); b.dataset.key = `${id}-${text}`; b.onclick = typeof action === "function" ? action : () => act(b, action, id, body); return b; };
   const status = controller && !controller.ours
@@ -488,11 +490,13 @@ function openEdit(device, fields = device || {}, now = {}) {
   $("source").textContent = now.note || "";
   $("source").hidden = !now.note;
   const chips = Map.groupBy(state.boards.filter((b) => !now.usb || !b.chip || b.chip === now.usb.chip), (board) => board.chip || "Other");
-  edit.board.replaceChildren(new Option("Choose a board", ""), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
+  const layouts = state.layouts.filter((l) => !now.usb || (l.chip === now.usb.chip && l.flash <= now.usb.flash)).filter((l) => state.boards.some((b) => b.id === l.board));
+  edit.board.replaceChildren(new Option("Choose a board", ""), ...(layouts.length ? [el("optgroup", { label: "QuinLED" }, ...layouts.map((l) => new Option(l.name.replace("QuinLED ", ""), `:${l.id}`)))] : []), ...[...chips].map(([chip, boards]) => el("optgroup", { label: chip }, ...boards.map((b) => new Option(`${b.release} (${b.id})`, b.id)))));
   for (const key of ["name", "board", "hostname", "usermods", "defines"]) edit[key].value = fields[key] ?? "";
+  if (fields.layout) edit.board.value = `:${fields.layout}`;
   if (edit.board.selectedIndex < 0) edit.board.value = "";
+  flow.hint = now.board ?? "If you are not sure about an ordinary ESP32 board, choose ESP32.";
   edit.board.onchange();
-  $("board-hint").textContent = now.board ?? "If you are not sure about an ordinary ESP32 board, choose ESP32.";
   edit.fixed.value = fields.ip ? "1" : "";
   edit.fixed.onchange();
   for (const box of addresses) (fields[box.dataset.name] || box.dataset.name === "dns" && state.defaults.dns || box.dataset.default).split(".").forEach((part, i) => { box.children[i].value = part; });
@@ -514,12 +518,16 @@ function openEdit(device, fields = device || {}, now = {}) {
   secret(edit.new_pin, device?.has_pin);
   $("delete").hidden = !device || Boolean(now.usb);
   $("edit-note").textContent = device?.controller?.ours && !now.usb ? "The controller gets these changes over the network and restarts. Changing the board or a build option also needs an update."
-    : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that.";
+    : now.take || now.convert || device ? "" : "LEDs, buttons and other hardware are set up in WLED once the device is connected, under Config > LED & Hardware. No pin is used before that, unless you choose a QuinLED board.";
   $("submit").textContent = $("save").textContent = now.usb || now.convert || !device ? "Install" : "Save";
   show("edit");
   edit.name.focus();
 }
-edit.board.onchange = () => { $("install-mode").hidden = !flow.usb || !canInstallMode(edit.board.value); };
+edit.board.onchange = () => {
+  const layout = layoutOf(edit.board.value), list = (pins) => pins.join(", ");
+  $("install-mode").hidden = !flow.usb || !canInstallMode(layout?.board || edit.board.value);
+  $("board-hint").textContent = !layout ? flow.hint : `LEDs on GPIO ${list(layout.pins)}. ${layout.buttons.length > 1 ? "Buttons" : "Button"} on GPIO ${list(layout.buttons)}.${layout.relay < 0 ? "" : ` Relay on GPIO ${layout.relay}.`} Choose the type and number of LEDs later, under Config > LED & Hardware.`;
+};
 const canInstallMode = (board) => state.boards.find((b) => b.id === board)?.chip !== "ESP8266"; // it does not check its voltage
 edit.fixed.onchange = () => {
   $("addresses").hidden = !edit.fixed.value;
@@ -529,16 +537,17 @@ edit.fixed.onchange = () => {
 /* A regular WLED on the network: fill in what it has now. */
 async function convert(controller, pin) {
   const board = state.boards.find((b) => b.release === controller.release);
+  const layout = state.layouts.find((l) => l.release === controller.release.toLowerCase());
   let fields = {};
   try { ({ fields } = await send("take", controller.mac, { same: true, pin })); } catch (error) {
     if (error.pin) return askPin(error.message, (entered) => convert(controller, entered));
     return showToast(error.message, true);
   }
-  openEdit(undefined, { ...fields, name: fields.name || controller.name, board: board?.id }, {
+  openEdit(undefined, { ...fields, name: fields.name || controller.name, board: board?.id, layout: layout?.id }, {
     convert: controller,
     note: "Filled in from the controller. Its LEDs, presets and other settings are copied to Home Assistant when you install."
       + (fields.ssid && fields.ssid !== state.wifi.ssid ? " Enter the WiFi password: a controller does not give it out." : ""),
-    board: board ? `This controller reports ${controller.release}.` : `This controller reports “${controller.release || "nothing"}”, which is not an official board. Choose the closest match.`,
+    board: board || layout ? `This controller reports ${controller.release}.` : `This controller reports “${controller.release || "nothing"}”, which is not an official board. Choose the closest match.`,
   });
 }
 
@@ -551,7 +560,7 @@ async function copyFrom(mac, pin) {
   turning($("copy"), true);
   try {
     const { token, fields, outputs, presets } = await send("take", mac, { pin });
-    openEdit(undefined, fields, { take: token, note: `Copied from ${name}: ${contents(outputs, presets)}. Give the new device its own name.`
+    openEdit(undefined, fields, { take: token, outputs, note: `Copied from ${name}: ${contents(outputs, presets)}. Give the new device its own name.`
       + (fields.ssid && fields.ssid !== state.wifi.ssid ? " Enter the WiFi password: a controller does not give it out." : "") });
   } catch (error) {
     if (error.pin) askPin(error.message, (entered) => copyFrom(mac, entered));
@@ -585,7 +594,7 @@ $("start-usb").onclick = async () => {
     if ($("start").hidden) { usb.close(); return; } // they went back
     const fields = known || { ...taken?.fields, board: usb.board };
     openEdit(known, fields, {
-      usb, board, take: taken?.token, password: taken?.password,
+      usb, board, outputs: taken?.outputs, take: taken?.token, password: taken?.password,
       note: taken ? `Copied from the device: ${contents(taken.outputs, taken.presets)}.`
         : problem ? `Its configuration could not be read (${problem}). Installing erases it, so go back and try again if you need it.`
         : "There is no WLED configuration on this device, so it starts blank.",
@@ -602,9 +611,16 @@ function base64(bytes) {
 }
 
 edit.onsubmit = (event) => { event.preventDefault(); submit(); };
-async function submit(pin) {
+async function submit(pin, pins) {
   const alert = edit.querySelector("[role=alert]"), now = flow, buttons = [$("submit"), $("save")];
   const body = Object.fromEntries(["name", "board", "hostname", "usermods", "defines", "ap_password", "power"].map((key) => [key, edit[key].value]));
+  const layout = layoutOf(body.board);
+  if (layout) {
+    Object.assign(body, { board: layout.board, layout: layout.id });
+    const has = now.outputs || editing?.configuration.outputs;
+    // A regular WLED keeps the pins it has.
+    body.pins = !now.convert && layout.id !== editing?.layout && (!has || (pins ??= confirm(`Replace its LED, button and relay settings with those of the ${layout.name}? Cancel keeps the ones it has.`)));
+  }
   body.espnow = edit.espnow.checked;
   const installMode = edit.install_mode.checked && !$("install-mode").hidden;
   body.clear_ap_password = edit.clear_ap_password.checked;
@@ -625,7 +641,7 @@ async function submit(pin) {
     await load();
     if (install) openUsb(state.devices.find((d) => d.id === id), now.usb, installMode);
   } catch (error) {
-    if (error.pin) askPin(error.message, submit);
+    if (error.pin) askPin(error.message, (entered) => submit(entered, body.pins));
     else alert.textContent = error.message;
   } finally { for (const button of buttons) turning(button, false); }
 }
