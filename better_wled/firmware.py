@@ -479,7 +479,7 @@ class Firmware:
         self.cache = DATA / "cache"
         self.data = {"wifi": {"ssid": "", "password": ""}, "devices": {}, "release": {}, "dismissed": {},
                      "keys": [], "extra_key": "", "pins": {}, "defaults": {"power": 0, "dns": ""}, "common": {},
-                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [],
+                     "welcomed": False, "usermods_chosen": False, "wanted": {}, "greeted": [], "labels": [],
                      "added": [], "hidden": [], "cleared": [], "unsent": {}, "address": "", "detected": ""}
         if self.file.exists():
             self.data["welcomed"] = True  # from before there was a welcome
@@ -886,6 +886,11 @@ class Firmware:
         else:  # it would come back by itself
             data["hidden"].append(device.mac or device.host)
 
+    def rename(self, name: str, mac: str, host: str) -> None:
+        """Name a controller in the dropdown. Without a name, it has its own again."""
+        labels = [entry for entry in self.data["labels"] if not label([entry], mac, host)]
+        self.data["labels"] = [*labels, {"name": name, "mac": mac, "host": host}] if name else labels
+
     def dropdown(self, controllers: list[dict]) -> dict:
         online = {controller["id"] for controller in controllers}
         devices = sorted(self.app["devices"].values(), key=lambda device: device.name.lower())
@@ -1249,6 +1254,7 @@ class Firmware:
             public["wifi"] = {"ssid": device["wifi"]["ssid"]}
             public["controller"] = controller
             public["unsent"] = self.data["unsent"].get(device_id, {}).get("kinds", [])
+            public["label"] = label(self.data["labels"], device["mac"], "") if device["mac"] else ""
             public["has_pin"] = device["mac"] in self.data["pins"]
             saved = self.sync.store.index(device_id)
             public["configuration"] = {
@@ -2149,6 +2155,14 @@ def uses_audio(settings: dict) -> str:
     return usermods.READY if isinstance(about, dict) and about.get("enabled") is True else ""
 
 
+def label(labels: list[dict], mac: str, host: str) -> str:
+    """The name a controller got in the dropdown. The address only counts while a MAC address is not known."""
+    for entry in labels:
+        if entry["mac"] == mac if entry["mac"] and mac else entry["host"] == host:
+            return entry["name"]
+    return ""
+
+
 def prune_backups() -> None:
     """Keep only the latest of each controller."""
     by_mac = collections.defaultdict(list)
@@ -2337,6 +2351,15 @@ async def change(request: web.Request) -> web.Response:
             message = await firmware.add_controller(body.get("host"))
             await firmware.refresh_devices(firmware.app)
             return web.json_response({"message": message})
+        elif action == "rename" and device_id:
+            await firmware.refresh_devices(firmware.app)
+            listed = firmware.app["devices"]
+            if not (device := listed.get(device_id)):
+                raise Invalid("This controller is no longer in the list.")
+            name = text(body, "name", "Name", 0, 32).strip()
+            if any(name == other.name for other in listed.values() if other is not device and not other.hidden):
+                raise Invalid("Another controller already has this name.")
+            firmware.rename("" if name == device.own_name else name, device.mac, device.host)
         elif action in ("show", "hide", "integrate") and device_id:
             await firmware.refresh_devices(firmware.app)
             if not (device := firmware.app["devices"].get(device_id)):
@@ -2424,6 +2447,8 @@ async def change(request: web.Request) -> web.Response:
             device_id = device_id or secrets.token_hex(4)
             if taken:
                 await asyncio.to_thread(firmware.give, taken, device_id, device)
+            if device["mac"] and old.get("name", device["name"]) != device["name"]:  # the dropdown follows
+                firmware.rename(device["name"], device["mac"], "")
             devices[device_id] = device
             if wanted:
                 if earlier := firmware.data["wanted"].get(device_id):  # the last try failed

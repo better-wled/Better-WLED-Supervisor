@@ -130,6 +130,7 @@ def bundled(folder: pathlib.Path, file: str, base: str, device_id: str, ours: bo
 class Device:
     def __init__(self, name: str, host: str) -> None:
         self.name = name
+        self.own_name = name  # without the one that was given in the dropdown
         self.host = host
         self.id = re.sub(r"[^A-Za-z0-9]+", "-", host).strip("-")
         self._version = ""
@@ -221,6 +222,8 @@ async def refresh_devices(app: web.Application) -> None:
     for device in devices.values():
         device.home = any(device.host == e["host"] or device.mac and device.mac == e["mac"] and not e.get("shared") for e in app["discovered"])
         device.hidden = device.host in data["hidden"] or device.mac in data["hidden"]
+        device.own_name = device.name
+        device.name = firmware.label(data.get("labels", []), device.mac, device.host) or device.name
     app["devices"].clear()
     app["devices"].update(devices)
 

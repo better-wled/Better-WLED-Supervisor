@@ -190,6 +190,47 @@ class DropdownTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.names(), ["Desk in HA"])
         await self.post("hide/unknown", status=400)
 
+    async def test_rename(self):
+        await self.post("add", {"host": self.host})
+        [listed] = (await self.dropdown())["listed"]
+        rename = f"rename/{listed['id']}"
+        self.assertEqual(await self.names(), ["Desk in HA"])
+        before = len(self.wled.requests)
+        await self.post(rename, {"name": "  Shelf "})
+        self.assertEqual(await self.names(), ["Shelf"])
+        self.assertFalse([r for r in self.wled.requests[before:] if r[0].startswith("POST")])  # it is left alone
+        # It stays with the controller at another address, and does not go to another one at this address.
+        labels = self.firmware.data["labels"]
+        self.assertEqual(firmware.label(labels, MAC, "192.0.2.1"), "Shelf")
+        self.assertEqual(firmware.label(labels, "112233445566", self.host), "")
+        self.assertEqual(firmware.label(labels, "", self.host), "Shelf")  # not known yet, after a restart
+        for wrong in ({"name": "x" * 33}, {"name": 5}, {"name": "a\nb"}):
+            await self.post(rename, wrong, status=400)
+        await self.post("rename/unknown", {"name": "x"}, status=400)
+        other = {"name": "Porch", "host": "192.0.2.9", "mac": "112233445566"}
+        self.firmware.data["added"].append({**other, "pending": False})
+        self.assertIn("already has this name", await self.post(rename, {"name": "Porch"}, status=400))
+        self.assertEqual(await self.names(), ["Porch", "Shelf"])
+        await self.post(rename, {"name": "Desk"})
+        await self.post(rename, {"name": ""})
+        self.assertEqual((await self.names(), self.firmware.data["labels"]), (["Desk in HA", "Porch"], []))
+        # One that is off can be renamed as well.
+        [porch] = [d for d in (await self.dropdown())["listed"] if d["name"] == "Porch"]
+        await self.post(f"rename/{porch['id']}", {"name": "Garden"})
+        self.assertEqual(await self.names(), ["Desk in HA", "Garden"])
+
+    async def test_new_device_name_shows_in_the_dropdown(self):
+        self.installed(mac=MAC)
+        self.ha.entries[MAC] = self.host
+        self.assertEqual(await self.names(), ["Desk in HA"])
+        with unittest.mock.patch.object(self.firmware, "apply", return_value=False):
+            await self.post("save/one", {"name": "Attic", "board": "esp32dev", "mac": MAC})
+            self.assertEqual(await self.names(), ["Desk in HA"])
+            await self.post("save/one", {"name": "Loft", "board": "esp32dev", "mac": MAC})
+        self.assertEqual(await self.names(), ["Loft"])
+        state = await (await self.client.get("/firmware/state")).json()
+        self.assertEqual([d["label"] for d in state["devices"]], ["Loft"])
+
     async def test_address_from_the_cable(self):
         self.enterContext(unittest.mock.patch.object(firmware, "REACH_WAITS", (0, 0.05)))
         self.installed()

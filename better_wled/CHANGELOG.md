@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.25.0
+
+- **Rename this controller** in the dropdown, also for controllers with the regular WLED and ones that are off
+- A new **Device Name** under **Edit** now shows in the dropdown too. Before, the name in Home Assistant stayed there
+
 ## 1.24.0
 
 - The first time you open a controller after Better WLED was installed on it, a prompt helps you to set up its LEDs and

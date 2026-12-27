@@ -484,7 +484,7 @@ function row(device, job) {
     if (controller?.ours && measures(device, controller)) buttons.push(button("Measure voltage", "voltage"));
     buttons.push(button("Edit", () => openEdit(device)));
   }
-  const parts = [el("h3", { textContent: device.name }), el("p", { textContent: `${board}. ${status}` })];
+  const parts = [el("h3", { textContent: device.label || device.name }), el("p", { textContent: `${board}. ${status}` })];
   const { saved, config, home, testing, voltage } = device.configuration;
   if (safe) parts.push(el("p", { className: "warn", textContent: `It kept restarting because ${safe}. It now runs without its GPIOs, so the LEDs stay off. Restart tries again with the same settings.` }));
   else if (controller?.ours && (config === "stored" || (config === "none" && saved))) parts.push(el("p", { className: "warn", textContent: `It could not get its configuration from Home Assistant (${home}) when it last started, so it uses ${config === "none" ? "no pins" : "its own copy"}. Check that it can reach that address on port ${state.home.port}.` }));

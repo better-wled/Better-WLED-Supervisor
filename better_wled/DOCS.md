@@ -256,6 +256,9 @@ Passwords are not in a backup, because the controller does not hand them over.
 
 ## The controllers in the dropdown
 
+To rename the controller you have open, choose **Rename this controller** in the dropdown. The name is only for this app:
+Home Assistant and the controller itself keep theirs. Leave it empty to use the original name again.
+
 On the Firmware page, under **Active Controllers**:
 
 - **Add** a WLED by its IP address, or one that Home Assistant found on your network. It is added to Home

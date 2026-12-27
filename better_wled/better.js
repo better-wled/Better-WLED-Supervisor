@@ -61,7 +61,7 @@
     started = devices.find((device) => device.id === id)?.started;
     drawStatus();
     const current = !document.getElementById("better-place") && devices.find((device) => device.id === id);
-    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
+    select.replaceChildren(...devices.map((device) => new Option(device.name, device.id)), ...(current && !current.ours ? [new Option("Install Better WLED", "!")] : []), ...(devices.some((device) => device.id === id) ? [new Option("Rename this controller", "=")] : []), make("option", { className: "better-new", textContent: "+ New Device", value: "+" }));
     if (!devices.some((device) => device.id === id)) select.prepend(new Option("Choose a controller", ""));
     select.value = devices.some((device) => device.id === id) ? id : "";
     label.textContent = select.selectedOptions[0].text;
@@ -69,12 +69,29 @@
   }
   select.onchange = () => {
     if (select.value === "!") { select.value = id; ask(true); return; }
+    if (select.value === "=") { select.value = id; rename(); return; }
     if (select.value === "+") { location.href = `${root}/firmware/#new`; return; }
     if (!select.value) return;
     localStorage.setItem(SELECTED, select.value);
     label.textContent = select.selectedOptions[0].text;
     location.replace(`${root}/d/${encodeURIComponent(select.value)}/`);
   };
+
+  function rename() {
+    const name = make("input", { value: select.selectedOptions[0].text, maxLength: 32, autocomplete: "off" });
+    const alert = make("p", { role: "alert" });
+    const form = make("form", {}, make("label", {}, "Name", name), text("Only for this app, so the controller does not restart. Leave it empty to use its original name again."), alert,
+      make("div", { className: "better-buttons" }, make("button", { className: "btn", type: "submit", textContent: "Save" }), button("Cancel", () => overlay.remove())));
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      alert.textContent = "";
+      try { await api(`rename/${encodeURIComponent(id)}`, { name: name.value }); } catch (error) { alert.textContent = error.message; return; }
+      overlay.remove();
+      await list();
+    };
+    const overlay = dialog("Rename this controller", form);
+    name.select();
+  }
 
   /* Power, Peek, Timer, Sync, Advanced Mode, Info, the console, Config, and the controllers. */
   function arrange(toolbar) {
