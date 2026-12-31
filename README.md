@@ -1,119 +1,119 @@
 # Better WLED
 
-A Home Assistant app that shows one WLED interface for all your controllers, and installs and updates
-their firmware. Pick a controller from the list in WLED's own toolbar; the rest is WLED as you know it.
+**Manage all your WLED controllers from one place in Home Assistant, and keep them manageable when WiFi, power or hardware
+lets you down.**
 
-## Install
+Better WLED is a free, open-source Home Assistant app (add-on) for [WLED](https://github.com/wled/WLED) on ESP32 and ESP8266.
+It puts every controller behind one WLED interface, keeps their configuration safe in Home Assistant, and installs and
+updates their firmware over USB, WiFi or ESP-NOW.
 
 [![Add this repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fbetter-wled%2FBetter-WLED-Supervisor)
 
-Or add it yourself:
+![WLED's interface in Better WLED, with a list of controllers in the toolbar](docs/images/controller.png)
 
-1. In Home Assistant, go to **Settings > Apps**, open the app store, and choose **Repositories** from
-   the menu. Add this address:
+[Install](#install) · [What it fixes](#what-it-fixes) · [Compare](#how-it-compares) ·
+[Full manual](better_wled/DOCS.md) · [Failures and workarounds](docs/failures-and-workarounds.md) ·
+[Changelog](better_wled/CHANGELOG.md)
+
+> **Built with Claude, by a software engineer.** A software engineer designed, directed and tried this project on real
+> controllers. The code and documentation were written with [Claude](https://claude.com/claude-code), Anthropic's AI. It is a
+> young project, so keep a backup, and please [report what goes wrong](https://github.com/better-wled/Better-WLED-Supervisor/issues).
+
+## What it fixes
+
+It started with controllers that kept losing their WiFi details, and grew into a way to keep control when something fails.
+
+| When this happens | Better WLED |
+| --- | --- |
+| You have many controllers, each with its own web page | One WLED interface, with a list to switch between them |
+| A controller forgets its WiFi | Your WiFi is built into its firmware |
+| A controller is erased or loses its LED settings | It gets them back from Home Assistant when it starts |
+| A board dies | Install over USB on a new one, and it gets the old one's configuration |
+| A controller is out of reach of the WiFi | [ESP-NOW Ring](better_wled/DOCS.md#esp-now-ring-controllers-with-weak-wifi): other controllers pass your commands and firmware updates on to it |
+| A controller keeps restarting | After three failed starts it runs with its LEDs off, so you can still reach and repair it over WiFi |
+| A weak power supply crashes it when the WiFi starts | Gentle start lowers the power it needs at that moment |
+| It restarts and you do not know why | A console over WiFi shows low voltage, memory errors and its last crash, without a USB cable |
+| Home Assistant is off | Running lights keep working. A controller that starts uses its own copy after a minute |
+| Somebody else on your network sends it firmware | It only accepts updates over the network that are signed with your key |
+
+It cannot repair hardware. A dead LED, broken wire or weak power supply still has to be replaced, but
+[the guide](docs/failures-and-workarounds.md) helps you to find out which one it is.
+
+## Install
+
+You need Home Assistant with apps (add-ons), such as Home Assistant OS, on a 64-bit system (aarch64 or amd64).
+
+1. Use the button above. Or go to **Settings > Apps**, open the app store, choose **Repositories** from the menu and add:
 
    ```text
    https://github.com/better-wled/Better-WLED-Supervisor
    ```
 
-2. Open **Better WLED** in the store, install and start it, and turn on **Show in sidebar**.
+2. Open **Better WLED** in the store, install and start it, and turn on **Show in sidebar**. Home Assistant builds the app on
+   your device, so the first install can take a few minutes.
+3. Give Home Assistant a fixed IP address, and let your controllers reach it on TCP port 8098.
 
-Home Assistant builds the app on your device, so the first install can take a few minutes. It needs a
-64-bit system (aarch64 or amd64).
+Controllers in Home Assistant's WLED integration appear by themselves. Add others on the Firmware page.
 
-Controllers in Home Assistant's WLED integration appear by themselves, and so do new devices. Add others with
-on the Firmware page.
+**You can try it without changing any firmware:** controllers with the regular WLED work in the list too. The features for
+failures need Better WLED's firmware. The app offers to install it over WiFi, keeps your settings and presets, and makes a backup
+first.
 
-## Firmware
+## Set up a controller
 
-**+ New Device**, at the end of the list of controllers, sets up an ESP32 or ESP8266:
+![New Device: connect over USB, copy from a WLED, or start blank](docs/images/new-device.png)
 
-- **New device:** plug it into your computer and choose **Connect**. If it runs WLED already, its
-  configuration is copied. Or copy one from another WLED, or start blank. Check the form, choose
-  **Install**, and it connects to your Wi-Fi by itself.
-- **Board templates:** choose your QuinLED board, and its pins are filled in.
-- **Usermods:** choose the ones you want, such as AudioReactive. Without any, none are installed.
-- **Ready-made firmware:** GitHub builds it for every board, with nothing private in it. The app downloads it
-  and adds your Wi-Fi, names and keys on your own Home Assistant machine, so an install takes about a minute.
-- **Updates:** when WLED releases a new version, the app offers it and sends it to the controller over the
-  network. Controllers you already have can be converted the same way.
-- **Two versions:** WLED's own, and Better WLED's for what this app adds to the firmware. Each has its own
-  updates, so Better WLED can improve while a controller stays on its WLED version.
-- **Signed updates:** like SSH keys. Controllers only accept firmware over the network that is signed by
-  a key they trust: this Home Assistant's, and one extra key if you like. Keys can be imported and
-  exported.
-- **Small firmware:** WLED's web pages are left out, because this app shows them. That saves about 105 KB
-  on the controller, which keeps one small page for WiFi setup.
-- **Your settings:** name, network address, WiFi, static IP and hotspot password. With usermods or
-  other WLED build options, the app builds the firmware itself. LEDs and pins are not built in; set them in WLED itself.
-- **ESP-NOW Ring:** optional. Controllers with weak WiFi can still be controlled and updated, through others that hear them.
-- **Configuration in Home Assistant:** controllers get their LEDs, presets and other settings from Home
-  Assistant when they start, before they use any pin. Without it, they use their own copy after a minute.
+Choose **+ New Device** in the list of controllers and plug in the board. The firmware is ready-made, so this takes about a
+minute. Your WiFi, names and keys are added on your own Home Assistant and are never sent to GitHub.
 
-What you need:
+- **Boards:** ESP32, including the C3, S2 and S3, and ESP8266, with templates for QuinLED boards.
+- **Usermods:** AudioReactive is ready-made for the boards it fits on. Home Assistant can build firmware with others itself.
+- **Updates:** for WLED and for Better WLED, one controller or all of them, one after another.
+- **USB** needs Chrome or Edge, and Home Assistant opened with https. Otherwise, download the file and install it with
+  [web.esphome.io](https://web.esphome.io).
 
-- A fixed IP address for Home Assistant, and port 8098 on it open to your controllers.
-- Only for your own build options: 500 MB of free memory and about 5 GB of free space for the compilers. A
-  build is stopped before Home Assistant runs short.
-- For USB: Chrome or Edge on a computer, and Home Assistant opened with https. Otherwise, download the
-  file from the app and install it with [web.esphome.io](https://web.esphome.io).
+The firmware files you download contain your WiFi password, so do not share them.
 
-Your Wi-Fi details stay on your Home Assistant machine. They are part of the app's backups, and of
-the firmware files you download from it, so do not share those files.
+## How it compares
 
-## How it works
+WLED is excellent, and Better WLED is built on it. If you have one or two reliable controllers, you may not need this.
 
-- `better_wled/ui/<version>/` holds WLED's own pages, exactly as that firmware release serves them.
-  The app uses the copy that matches a controller's firmware. If there is none, it shows the pages
-  stored on the controller.
-- Settings, lights and live updates go to the selected controller through its existing API.
-- `.github/workflows/firmware.yml` builds the ready-made firmware with the app's own code
-  (`scripts/build_firmware.py`) and publishes it as a release. It has an empty block for a device's own values,
-  which the app fills in (`better_wled/image.py`, `better_wled/trust/better_settings.h`).
-- Over USB, the browser reads the device's configuration from its storage (`better_wled/usb/storage.js`).
-- When firmware is built, the code takes WLED's pages out of the source for its own use and puts small
-  stand-ins in their place (`better_wled/pages.py`).
-- Only Home Assistant can connect to the app, so it uses Home Assistant's login. The exception is port
-  8098, which hands out signed configurations to controllers and nothing else (`better_wled/sync.py`,
-  `better_wled/trust/better_sync.cpp`). Controllers themselves can still be reached by anyone on your network, as before.
-- Controllers with Better WLED get fewer settings (`better_wled/settings.js`). Fields are hidden, never removed,
-  because WLED reads a missing field as off.
-- Presets and palettes are cached separately for each controller. Interface preferences, such as
-  the theme, are shared.
+| | Best for | Difference |
+| --- | --- | --- |
+| **Regular WLED** | A few controllers, with or without Home Assistant | Each controller has its own web page and keeps its own settings. It also has MQTT, Alexa and Philips Hue, which Better WLED leaves out |
+| **Home Assistant's WLED integration** | Lights in dashboards and automations | Use both: Better WLED adds WLED's full interface, configuration and firmware tools |
+| **ESPHome** | Your own devices, described in YAML | More than lights, but without WLED's interface and effects library |
+| **Better WLED** | Several controllers with Home Assistant, some in places that are hard to reach | One interface, configuration in Home Assistant, and tools for when things fail |
 
-`.github/workflows/update-ui.yml` checks daily for a new WLED release, adds its pages and raises the
-app's version.
+**It may not be for you if** you do not use Home Assistant, rely on WLED's own MQTT, Alexa or Hue support, or want to change
+effects from the controller's own web page or WLED's phone app. With Better WLED's firmware, that page only has on/off, WiFi
+setup and restart. [Going back to the regular WLED](better_wled/DOCS.md#what-is-in-the-firmware) is possible.
 
-`BETTER_VERSION` in `better_wled/firmware.py` is the version of the firmware part. When a change affects the
-firmware, set it to the app's new version; a test fails if that was forgotten.
+## Questions
 
-## Development
+**Is this a fork of WLED?** The firmware is an official WLED release with a small part added, and WLED's web pages left out.
+Its effects, presets and API are WLED's own.
 
-```bash
-pip install "aiohttp>=3.13,<4" "cryptography>=46,<51" "bcrypt>=5,<6"
-```
+**Does it need the internet?** To install and update. Your lights and the app work on your own network.
 
-```bash
-python tests/test_app.py
-```
+**What if Home Assistant stops?** Lights that are on keep working, with their schedules, buttons and presets. You cannot use this
+interface until it is back.
 
-```bash
-python tests/test_firmware.py
-```
+**Does ESP-NOW Ring replace WiFi?** No. At least one controller needs good WiFi, and all have to use the same channel. Settings
+still need the WiFi.
 
-```bash
-python tests/test_trust.py
-```
+**How well tested is it?** Automatic tests run on the app and its firmware code, but it has only been used on a few real boards. ESP-NOW
+Ring and gentle start are the newest parts.
 
-```bash
-python tests/test_sync.py
-```
+## Documentation
 
-```bash
-python scripts/build_ui.py v16.1.0
-```
+- [Full manual](better_wled/DOCS.md): every feature, also in Home Assistant on the app's **Documentation** tab
+- [Failures and workarounds](docs/failures-and-workarounds.md): find out what is wrong, and what to do
+- [Changelog](better_wled/CHANGELOG.md): what is new
+- [How it works and development](docs/development.md): for people who want to change it
 
-The last command needs Node.js 20 or later.
+Found a problem or have an idea? [Open an issue](https://github.com/better-wled/Better-WLED-Supervisor/issues). If this helps you,
+a star makes it easier for others to find.
 
 ## Licence
 
